@@ -448,6 +448,9 @@
     font-size: 28px;
     font-weight: 700;
     letter-spacing: 0.08em;
+    user-select: all;
+    -webkit-user-select: all;
+    cursor: pointer;
   }
   .pair-btns {
     display: grid;
@@ -1442,21 +1445,95 @@
   document.getElementById('refreshBtn').addEventListener('click', loadAll);
   document.getElementById('topPairBtn').addEventListener('click', () => { setTab('pairing'); createPairingCode(); });
   document.getElementById('genPairBtn').addEventListener('click', createPairingCode);
-  document.getElementById('copyCodeBtn').addEventListener('click', () => {
-    if (!state.currentPairCode) { toast('请先点击生成配对码'); return; }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(state.currentPairCode).catch(() => {});
+  function copyTextLegacy(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('aria-hidden', 'true');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '0';
+    ta.style.width = '1px';
+    ta.style.height = '1px';
+    ta.style.padding = '0';
+    ta.style.border = '0';
+    ta.style.outline = '0';
+    ta.style.boxShadow = 'none';
+    ta.style.background = 'transparent';
+    ta.style.fontSize = '16px';
+    ta.style.opacity = '0.01';
+    document.body.appendChild(ta);
+    const active = document.activeElement;
+    let ok = false;
+    try {
+      ta.contentEditable = 'true';
+      ta.readOnly = false;
+      ta.focus({ preventScroll: true });
+      ta.select();
+      const range = document.createRange();
+      range.selectNodeContents(ta);
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      ta.setSelectionRange(0, text.length);
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    } finally {
+      document.body.removeChild(ta);
+      if (active && typeof active.focus === 'function') {
+        try { active.focus({ preventScroll: true }); } catch {}
+      }
     }
-    toast(`已复制配对码 ${state.currentPairCode}`);
+    return ok;
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {}
+    }
+    return copyTextLegacy(text);
+  }
+
+  function selectElementText(el) {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch {}
+  }
+
+  async function handleCopyPairCode() {
+    if (!state.currentPairCode) { toast('请先点击生成配对码'); return; }
+    const ok = await copyText(state.currentPairCode);
+    if (ok) {
+      toast(`已复制配对码 ${state.currentPairCode}`);
+    } else {
+      selectElementText(document.getElementById('pairCode'));
+      toast('当前浏览器限制自动复制，已选中配对码，请点“拷贝”');
+    }
+  }
+
+  document.getElementById('copyCodeBtn').addEventListener('click', handleCopyPairCode);
+  document.getElementById('pairCode').addEventListener('click', () => {
+    if (state.currentPairCode) handleCopyPairCode();
   });
   document.getElementById('forceLogoutBtn').addEventListener('click', doLogout);
   document.getElementById('desktopLogoutBtn').addEventListener('click', doLogout);
   document.getElementById('mobileLogoutBtn').addEventListener('click', doLogout);
 
-  function copyDiag() {
+  async function copyDiag() {
     const payload = JSON.stringify({ device: state.device, storage: state.storage, tailscale: state.tailscale, live: state.live, logs: state.logs.slice(0, 15) }, null, 2);
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(payload).catch(() => {});
-    toast('已复制诊断信息');
+    const ok = await copyText(payload);
+    toast(ok ? '已复制诊断信息' : '当前浏览器限制自动复制，请在 HTTPS 或 localhost 下重试');
   }
   document.getElementById('copyDiagOverview').addEventListener('click', copyDiag);
   document.getElementById('copyDiagFull').addEventListener('click', copyDiag);
