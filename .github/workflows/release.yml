@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish Gateway Release Artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+
+      - name: Determine version tag
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          CLEAN_VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Go tests before release
+        run: |
+          mkdir -p gateway/internal/webassets/dist
+          cp web/index.html web/logo.svg gateway/internal/webassets/dist/
+          cd gateway && go vet ./... && go test -v ./...
+
+      - name: Cross-compile release packages (OpenWrt ARM64/ARM, Linux AMD64, macOS ARM64)
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}" \
+          TARGETS="linux/arm64 linux/arm linux/amd64 darwin/arm64" \
+          sh deploy/openwrt/scripts/build-openwrt.sh
+          ls -lh dist/openwrt/
+
+      - name: Create GitHub Release & Upload Artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "哨影 ${{ steps.ver.outputs.tag }}"
+          generate_release_notes: true
+          files: |
+            dist/openwrt/*.tar.gz
+            dist/openwrt/*.sha256

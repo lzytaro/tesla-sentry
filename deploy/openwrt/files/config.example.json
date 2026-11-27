@@ -1,0 +1,16 @@
+{
+  "display_name": "F50 · 车库网关",
+  "vehicle_name": "车库里的 Model Y",
+  "admin_listen_addr": "0.0.0.0:8080",
+  "remote_listen_addr": "",
+  "remote_port": 8080,
+  "storage_root": "/mnt/teslacam-ro",
+  "storage_mode": "usb_gadget",
+  "data_dir": "/var/lib/tesla-sentry",
+  "scan_interval_sec": 30,
+  "file_settle_sec": 8,
+  "pair_ttl_sec": 600,
+  "space_warn_pct": 85,
+  "admin_default_user": "admin",
+  "allow_unauth_local": false
+}

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  gateway-test:
+    name: Go Gateway Test & Cross-Compile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+
+      - name: Embed web assets & lint scripts
+        run: |
+          mkdir -p gateway/internal/webassets/dist
+          cp web/index.html web/logo.svg gateway/internal/webassets/dist/
+          for f in deploy/openwrt/scripts/*.sh deploy/openwrt/files/tesla-sentry.init; do
+            sh -n "$f"
+          done
+
+      - name: Run Go vet & tests
+        working-directory: gateway
+        run: |
+          go vet ./...
+          go test -race -v ./...
+
+      - name: Verify Linux ARM64 & ARM cross-compilation
+        run: |
+          VERSION=0.0.0-ci TARGETS="linux/arm64 linux/arm linux/amd64" sh deploy/openwrt/scripts/build-openwrt.sh
+          ls -lh dist/openwrt/
+
+  ios-build:
+    name: iOS SwiftUI Build & Unit Tests
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project and build for iOS Simulator
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild \
+            -project TeslaSentry.xcodeproj \
+            -scheme TeslaSentry \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build-for-testing

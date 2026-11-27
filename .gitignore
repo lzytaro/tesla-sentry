@@ -1,0 +1,14 @@
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+dist/
+build/
+tmp-demo/
+gateway/bin/
+ios/TeslaSentry.xcodeproj/
+ios/DerivedData/
+ios/Local.xcconfig
+*.mobileprovision
+*.p12
+*.cer

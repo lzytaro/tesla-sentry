@@ -1,0 +1,2772 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Tesla Sentry Gateway · 高保真可交互 UI 原型</title>
+<style>
+  :root {
+    --bg: #f5f5f7;
+    --surface: #ffffff;
+    --surface-subtle: #f2f2f7;
+    --sidebar-bg: #efeff4;
+    --text: #1d1d1f;
+    --text-secondary: #6e6e73;
+    --text-tertiary: #8e8e93;
+    --separator: #e5e5ea;
+    --border: #d2d2d7;
+    --blue: #007aff;
+    --blue-hover: #0066d6;
+    --blue-soft: rgba(0, 122, 255, 0.1);
+    --green: #34c759;
+    --green-text: #1f8a3c;
+    --orange: #ff9500;
+    --orange-soft: rgba(255, 149, 0, 0.12);
+    --red: #ff3b30;
+    --red-soft: rgba(255, 59, 48, 0.12);
+    --radius-lg: 20px;
+    --radius-md: 14px;
+    --radius-sm: 10px;
+    --shadow-phone: 0 24px 60px rgba(0, 0, 0, 0.14), 0 4px 16px rgba(0, 0, 0, 0.08);
+    --shadow-sheet: 0 22px 54px rgba(0, 0, 0, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05);
+    --shadow-window: 0 22px 58px rgba(0, 0, 0, 0.10), 0 1px 4px rgba(0, 0, 0, 0.06);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  button, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, select:focus-visible, input:focus-visible {
+    outline: 2.5px solid rgba(0, 122, 255, 0.45);
+    outline-offset: 2px;
+  }
+
+  .app-shell {
+    max-width: 1420px;
+    margin: 0 auto;
+    padding: 20px 24px 40px;
+  }
+
+  /* Top Prototype Control Bar */
+  .proto-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid rgba(210, 210, 215, 0.7);
+  }
+  .proto-brand h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+  .proto-brand p {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .proto-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .segmented {
+    display: inline-flex;
+    padding: 3px;
+    background: rgba(118, 118, 128, 0.12);
+    border-radius: 10px;
+    gap: 2px;
+  }
+  .segmented button {
+    border: 0;
+    background: transparent;
+    padding: 6px 13px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .segmented button.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  }
+  .scenario-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 4px 10px;
+  }
+  .scenario-wrap select {
+    border: 0;
+    background: transparent;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+    padding-right: 4px;
+    cursor: pointer;
+  }
+
+  /* Board Layout Modes */
+  .stage {
+    display: grid;
+    gap: 28px;
+    align-items: start;
+    justify-items: center;
+    transition: opacity 0.2s ease;
+  }
+  .stage[data-mode="board"] {
+    grid-template-columns: 356px 350px minmax(480px, 1fr);
+    align-items: center;
+  }
+  .stage[data-mode="ios"] {
+    grid-template-columns: minmax(320px, 390px);
+    justify-content: center;
+  }
+  .stage[data-mode="ios"] .panel-sheet-col,
+  .stage[data-mode="ios"] .panel-admin-col {
+    display: none;
+  }
+  .stage[data-mode="admin"] {
+    grid-template-columns: minmax(320px, 980px);
+    justify-content: center;
+  }
+  .stage[data-mode="admin"] .panel-ios-col,
+  .stage[data-mode="admin"] .panel-sheet-col {
+    display: none;
+  }
+
+  .col-wrap { width: 100%; }
+
+  /* ==================== 1. iPhone Hardware & iOS App ==================== */
+  .iphone {
+    width: 100%;
+    max-width: 376px;
+    margin: 0 auto;
+    background: #1d1d1f;
+    border-radius: 50px;
+    padding: 10px;
+    box-shadow: var(--shadow-phone), inset 0 0 0 2px #48484a;
+    position: relative;
+  }
+  .iphone-screen {
+    background: var(--bg);
+    border-radius: 40px;
+    overflow: hidden;
+    position: relative;
+    height: 752px;
+    display: flex;
+    flex-direction: column;
+  }
+  .ios-statusbar {
+    height: 44px;
+    padding: 12px 24px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    position: relative;
+    flex-shrink: 0;
+    background: var(--bg);
+    z-index: 4;
+  }
+  .dynamic-island {
+    position: absolute;
+    left: 50%;
+    top: 10px;
+    transform: translateX(-50%);
+    width: 96px;
+    height: 26px;
+    background: #000000;
+    border-radius: 999px;
+  }
+  .status-icons {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text);
+  }
+  .ios-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 16px 86px;
+    scrollbar-width: none;
+  }
+  .ios-scroll::-webkit-scrollbar { display: none; }
+  .ios-page { display: none; }
+  .ios-page.active { display: block; }
+
+  .ios-header {
+    padding: 4px 2px 14px;
+  }
+  .ios-header h2 {
+    margin: 0;
+    font-size: 25px;
+    line-height: 1.15;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+  }
+  .status-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--green);
+    flex-shrink: 0;
+  }
+  .dot.warn { background: var(--orange); }
+  .dot.error { background: var(--red); }
+
+  /* Alert Banner inside iOS when degraded/error */
+  .ios-alert {
+    display: none;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    margin-bottom: 14px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .ios-alert.show { display: flex; }
+  .ios-alert.warn { background: var(--orange-soft); color: #9a5700; }
+  .ios-alert.error { background: var(--red-soft); color: #b51f16; }
+  .ios-alert strong { display: block; font-weight: 600; margin-bottom: 2px; }
+
+  /* 2x2 Camera Grid */
+  .cam-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .overview-more-cams {
+    display: flex;
+    justify-content: flex-end;
+    margin: -2px 2px 14px;
+  }
+  .overview-more-cams[hidden] { display: none; }
+  .overview-more-btn {
+    border: 0;
+    background: transparent;
+    color: var(--blue);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 2px 4px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .cam-tile {
+    position: relative;
+    border: 0;
+    padding: 0;
+    border-radius: 12px;
+    overflow: hidden;
+    aspect-ratio: 16 / 10.5;
+    background: #2c2e33;
+    display: block;
+    width: 100%;
+    text-align: left;
+    transition: transform 0.14s ease, box-shadow 0.14s ease;
+  }
+  .cam-tile:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16); }
+  .cam-tile svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .cam-label {
+    position: absolute;
+    left: 7px;
+    bottom: 7px;
+    background: rgba(20, 20, 22, 0.62);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: 6px;
+  }
+  .cam-badge {
+    position: absolute;
+    right: 7px;
+    top: 7px;
+    background: rgba(20, 20, 22, 0.56);
+    color: #ffffff;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    padding: 2px 6px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .cam-badge i {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--red);
+    display: inline-block;
+  }
+
+  /* iOS Grouped Lists */
+  .ios-section-title {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    margin: 0 2px 8px;
+    color: var(--text);
+  }
+  .ios-section-kicker {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    margin: 0 12px 6px;
+  }
+  .ios-card {
+    background: var(--surface);
+    border-radius: 13px;
+    overflow: hidden;
+    margin-bottom: 18px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  }
+  .ios-row {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 13px 14px;
+    text-align: left;
+    position: relative;
+    transition: background 0.12s ease;
+  }
+  button.ios-row:hover { background: rgba(0, 0, 0, 0.025); }
+  button.ios-row.selected { background: rgba(0, 122, 255, 0.06); }
+  .ios-row + .ios-row::before {
+    content: "";
+    position: absolute;
+    left: 14px;
+    right: 0;
+    top: 0;
+    height: 1px;
+    background: var(--separator);
+  }
+  .row-body { min-width: 0; flex: 1; }
+  .row-title {
+    font-size: 14.5px;
+    font-weight: 500;
+    color: var(--text);
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row-sub {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    margin-top: 2px;
+    display: block;
+  }
+  .row-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+  .chevron {
+    color: #c7c7cc;
+    display: inline-flex;
+  }
+  .event-mini-thumb {
+    width: 52px;
+    height: 34px;
+    border-radius: 7px;
+    overflow: hidden;
+    flex-shrink: 0;
+    background: #2c2e33;
+  }
+  .event-mini-thumb svg { width: 100%; height: 100%; display: block; }
+
+  /* Filter Pills */
+  .filter-bar {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 12px;
+    scrollbar-width: none;
+  }
+  .filter-bar::-webkit-scrollbar { display: none; }
+  .pill {
+    border: 0;
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 999px;
+    white-space: nowrap;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+  }
+  .pill.active {
+    background: var(--blue);
+    color: #ffffff;
+  }
+
+  /* Live Page */
+  .live-header-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .live-layout-seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 9px;
+    background: rgba(118, 118, 128, 0.14);
+    gap: 2px;
+    margin-top: 2px;
+    flex-shrink: 0;
+  }
+  .live-layout-seg button {
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 7px;
+  }
+  .live-layout-seg button.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
+  .live-stage {
+    border-radius: 14px;
+    overflow: hidden;
+    background: #141518;
+    margin-bottom: 10px;
+    position: relative;
+  }
+  .live-quad {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px;
+    background: #0d0e10;
+  }
+  .live-quad[hidden], .live-single[hidden], .live-cam-switcher[hidden] {
+    display: none;
+  }
+  .live-quad-cell {
+    position: relative;
+    border: 0;
+    padding: 0;
+    background: #1c1c1e;
+    aspect-ratio: 16 / 9.8;
+    display: block;
+    width: 100%;
+    overflow: hidden;
+  }
+  .live-quad-cell .cam-svg-slot,
+  .live-quad-cell svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .live-quad-cell:hover {
+    filter: brightness(1.08);
+  }
+  .live-single {
+    aspect-ratio: 16 / 10;
+    position: relative;
+  }
+  .live-single .cam-svg-slot,
+  .live-single svg { width: 100%; height: 100%; display: block; }
+  .live-back-quad {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    border: 0;
+    background: rgba(20, 20, 22, 0.62);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: 7px;
+  }
+  .live-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 12px;
+    padding: 0 2px;
+  }
+  .live-cam-switcher {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 14px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .live-cam-switcher::-webkit-scrollbar { display: none; }
+  .live-cam-btn {
+    border: 0;
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 8px 10px;
+    border-radius: 10px;
+    flex: 1 0 auto;
+    white-space: nowrap;
+  }
+  .live-cam-btn.active {
+    background: var(--blue);
+    color: #ffffff;
+  }
+
+  /* iOS Bottom Tab Bar (Frosted) */
+  .ios-tabbar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 8px 8px 18px;
+    background: rgba(249, 249, 251, 0.84);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border-top: 1px solid rgba(60, 60, 67, 0.12);
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    z-index: 6;
+  }
+  .ios-tab {
+    border: 0;
+    background: transparent;
+    color: var(--text-tertiary);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 2px 0;
+  }
+  .ios-tab.active { color: var(--blue); }
+  .home-indicator {
+    position: absolute;
+    left: 50%;
+    bottom: 6px;
+    transform: translateX(-50%);
+    width: 118px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.24);
+    z-index: 7;
+  }
+
+  /* In-phone modal sheet (for iOS-only mode) */
+  .phone-sheet-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.28);
+    display: flex;
+    align-items: flex-end;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+    z-index: 10;
+  }
+  .phone-sheet-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .phone-sheet-inner {
+    width: 100%;
+    max-height: 88%;
+    overflow-y: auto;
+    background: #f2f2f7;
+    border-radius: 24px 24px 0 0;
+    transform: translateY(20px);
+    transition: transform 0.22s ease;
+  }
+  .phone-sheet-backdrop.open .phone-sheet-inner {
+    transform: translateY(0);
+  }
+
+  /* ==================== 2. Center Event Detail Sheet ==================== */
+  .detail-sheet {
+    width: 100%;
+    max-width: 368px;
+    margin: 0 auto;
+    background: #f2f2f7;
+    border-radius: 28px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sheet);
+    border: 1px solid rgba(0, 0, 0, 0.05);
+    position: relative;
+  }
+  .sheet-stack-cap {
+    width: 86%;
+    height: 8px;
+    margin: 0 auto -2px;
+    background: rgba(210, 210, 215, 0.72);
+    border-radius: 12px 12px 0 0;
+  }
+  .sheet-head {
+    padding: 18px 20px 14px;
+    text-align: center;
+    background: rgba(255, 255, 255, 0.76);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    position: relative;
+  }
+  .sheet-head h3 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  .sheet-head p {
+    margin: 4px 0 0;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+  .sheet-close-btn {
+    display: none;
+    position: absolute;
+    right: 14px;
+    top: 16px;
+    border: 0;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgba(118, 118, 128, 0.14);
+    color: var(--text-secondary);
+    align-items: center;
+    justify-content: center;
+  }
+  .player-box {
+    background: #000000;
+    position: relative;
+  }
+  .player-viewport {
+    aspect-ratio: 16 / 9.8;
+    position: relative;
+    overflow: hidden;
+  }
+  .player-viewport .cam-svg-slot {
+    width: 100%;
+    height: 100%;
+  }
+  .player-viewport .cam-svg-slot svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .player-cam-tag {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    font-size: 10.5px;
+    font-weight: 500;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    padding: 3px 8px;
+    border-radius: 6px;
+  }
+  .player-time-tag {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: rgba(255, 255, 255, 0.9);
+    background: rgba(0, 0, 0, 0.55);
+    padding: 3px 8px;
+    border-radius: 6px;
+  }
+  /* Tesla Dashcam Official-Style Video Overlay HUD */
+  .tesla-video-hud {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(20, 22, 26, 0.68);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  .tesla-video-hud[hidden] { display: none; }
+  .hud-gear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.14);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0;
+  }
+  .hud-speed {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 3px;
+  }
+  .hud-speed strong {
+    font-size: 21px;
+    line-height: 1;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+  .hud-speed span {
+    font-size: 9.5px;
+    color: rgba(255, 255, 255, 0.68);
+    font-weight: 500;
+  }
+  .hud-wheel-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .hud-angle {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: rgba(255, 255, 255, 0.78);
+  }
+  .hud-turn {
+    display: inline-flex;
+    align-items: center;
+    color: #34c759;
+    animation: turnBlink 1s ease-in-out infinite;
+  }
+  @keyframes turnBlink {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.25; }
+  }
+  .player-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px 12px;
+    background: #0b0b0d;
+    color: #ffffff;
+  }
+  .play-btn {
+    border: 0;
+    background: transparent;
+    color: #ffffff;
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    flex-shrink: 0;
+  }
+  .scrubber {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.25);
+    outline: none;
+    cursor: pointer;
+  }
+  .scrubber::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  }
+
+  .sheet-body {
+    padding: 14px 16px 18px;
+  }
+  .detail-multi-grid {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 2px;
+    background: #0d0e10;
+  }
+  .detail-multi-grid.cols-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .detail-multi-grid[hidden] { display: none; }
+  .detail-multi-cell {
+    position: relative;
+    border: 0;
+    padding: 0;
+    background: #1c1c1e;
+    overflow: hidden;
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .detail-multi-cell svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .detail-multi-cell .cam-label {
+    font-size: 9.5px;
+    padding: 1px 5px;
+    left: 4px;
+    bottom: 4px;
+  }
+  .detail-layout-btn {
+    border: 0;
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .detail-layout-btn:hover { background: rgba(255, 255, 255, 0.24); }
+  .cam-tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .cam-tabs::-webkit-scrollbar { display: none; }
+  .cam-tab-btn {
+    border: 0;
+    background: rgba(255, 255, 255, 0.82);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 10px;
+    border-radius: 8px;
+    flex: 1 0 auto;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .cam-tab-btn.active {
+    background: var(--blue);
+    color: #ffffff;
+  }
+  .trigger-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--red);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .cam-tab-btn.active .trigger-dot {
+    background: #ffd0cc;
+  }
+
+  .ios-telemetry-card {
+    padding: 13px 14px 12px;
+  }
+  .telemetry-panel {
+    background: var(--surface);
+    border-radius: 14px;
+    padding: 13px 14px 12px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  }
+  /* Tesla In-Car Instrument Cluster Style (Light Apple Surface) */
+  .tesla-cluster {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .tc-main {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 10px;
+  }
+  .tc-left {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .tc-prnd {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .tc-prnd span {
+    font-size: 13px;
+    font-weight: 600;
+    color: #c7c7cc;
+    width: 19px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    transition: color 0.15s ease, background 0.15s ease;
+  }
+  .tc-prnd span.active {
+    color: var(--text);
+    background: rgba(0, 0, 0, 0.07);
+    font-weight: 700;
+  }
+  .tc-speed {
+    text-align: center;
+    line-height: 1;
+  }
+  .tc-speed strong {
+    display: block;
+    font-size: 34px;
+    font-weight: 600;
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+  .tc-speed span {
+    display: block;
+    margin-top: 3px;
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+    letter-spacing: 0.02em;
+  }
+  .tc-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .tc-wheel-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+  }
+  .tc-wheel-svg {
+    width: 34px;
+    height: 34px;
+    display: block;
+    transition: transform 0.25s ease, color 0.2s ease;
+    color: #3a3a3c;
+  }
+  .tc-wheel-svg.ap-on {
+    color: var(--blue);
+    filter: drop-shadow(0 0 6px rgba(0, 122, 255, 0.35));
+  }
+  .tc-wheel-deg {
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+    font-weight: 500;
+  }
+  .tc-signals {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .tc-turn-icon {
+    color: var(--green);
+    display: inline-flex;
+    animation: turnBlink 1s ease-in-out infinite;
+  }
+  .tc-brake-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--red);
+    background: var(--red-soft);
+    padding: 2px 6px;
+    border-radius: 999px;
+  }
+  .tc-power-track {
+    height: 3px;
+    border-radius: 999px;
+    background: #ececef;
+    position: relative;
+    overflow: hidden;
+  }
+  .tc-power-fill {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-radius: 999px;
+    transition: left 0.25s ease, width 0.25s ease, background 0.2s ease;
+  }
+  .tc-meta-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--separator);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .tc-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .tc-chip.ap-active {
+    color: var(--blue);
+    font-weight: 600;
+  }
+
+  .sheet-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 0 2px;
+  }
+  .sheet-note {
+    font-size: 11.5px;
+    color: var(--text-tertiary);
+  }
+  .toggle-missing {
+    border: 0;
+    background: transparent;
+    color: var(--blue);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 2px 4px;
+    white-space: nowrap;
+  }
+  .sheet-action-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .sheet-action-btn {
+    border: 0;
+    background: var(--surface);
+    color: var(--blue);
+    font-size: 13px;
+    font-weight: 500;
+    padding: 9px 10px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .sheet-action-btn:hover { background: #eaeaef; }
+
+  /* ==================== 3. Right F50 macOS Desktop Console ==================== */
+  .mac-window {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid rgba(0, 0, 0, 0.10);
+    border-radius: 16px;
+    box-shadow: var(--shadow-window);
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: 184px 1fr;
+    min-height: 608px;
+  }
+  .mac-sidebar {
+    background: var(--sidebar-bg);
+    border-right: 1px solid rgba(0, 0, 0, 0.08);
+    padding: 16px 10px 16px;
+    display: flex;
+    flex-direction: column;
+  }
+  .traffic-lights {
+    display: flex;
+    gap: 8px;
+    padding: 2px 8px 22px;
+  }
+  .tl {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+  }
+  .tl.r { background: #ff5f56; border: 0.5px solid #e0443e; }
+  .tl.y { background: #ffbd2e; border: 0.5px solid #dea123; }
+  .tl.g { background: #27c93f; border: 0.5px solid #1aab29; }
+
+  .mac-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .mac-nav-btn {
+    border: 0;
+    background: transparent;
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    text-align: left;
+    transition: background 0.12s ease;
+  }
+  .mac-nav-btn:hover { background: rgba(0, 0, 0, 0.05); }
+  .mac-nav-btn.active {
+    background: rgba(0, 0, 0, 0.09);
+    font-weight: 600;
+  }
+  .mac-nav-btn svg { color: var(--text-secondary); flex-shrink: 0; }
+  .mac-nav-btn.active svg { color: var(--text); }
+
+  .mac-sidebar-foot {
+    margin-top: auto;
+    padding: 12px 10px 2px;
+    border-top: 1px solid rgba(0, 0, 0, 0.06);
+    font-size: 11px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+  }
+  .mac-sidebar-foot strong {
+    display: block;
+    color: var(--text);
+    font-size: 12px;
+    margin-bottom: 2px;
+  }
+
+  .mac-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: #f5f5f7;
+  }
+  .mac-header {
+    padding: 20px 24px 14px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+    background: rgba(255, 255, 255, 0.52);
+  }
+  .mac-header h2 {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .mac-header p {
+    margin: 4px 0 0;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+  .btn-primary {
+    border: 0;
+    background: var(--blue);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 8px 15px;
+    border-radius: 9px;
+    white-space: nowrap;
+    transition: background 0.14s ease;
+  }
+  .btn-primary:hover { background: var(--blue-hover); }
+  .btn-secondary {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 7px 13px;
+    border-radius: 8px;
+    white-space: nowrap;
+  }
+  .btn-secondary:hover { background: #efeff4; }
+  .btn-danger {
+    border: 0;
+    background: var(--red-soft);
+    color: var(--red);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 11px;
+    border-radius: 7px;
+  }
+
+  .mac-body {
+    padding: 18px 24px 22px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .admin-tab-panel { display: none; flex-direction: column; gap: 14px; flex: 1; }
+  .admin-tab-panel.active { display: flex; }
+
+  .settings-group {
+    background: var(--surface);
+    border-radius: 12px;
+    border: 1px solid rgba(0, 0, 0, 0.05);
+    overflow: hidden;
+  }
+  .settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 13px 16px;
+    font-size: 13.5px;
+    position: relative;
+  }
+  .settings-row + .settings-row::before {
+    content: "";
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    top: 0;
+    height: 1px;
+    background: var(--separator);
+  }
+  .s-label {
+    color: var(--text);
+    font-weight: 500;
+  }
+  .s-sub {
+    display: block;
+    font-size: 11.5px;
+    color: var(--text-tertiary);
+    font-weight: 400;
+    margin-top: 2px;
+  }
+  .s-val {
+    color: var(--text);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    text-align: right;
+  }
+  .s-val.muted { color: var(--text-secondary); font-weight: 400; }
+  .s-val.ok { color: var(--text); }
+  .s-val.warn { color: #b56500; }
+  .s-val.err { color: var(--red); }
+
+  .storage-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    min-width: 138px;
+  }
+  .progress-track {
+    width: 138px;
+    height: 5px;
+    border-radius: 999px;
+    background: #e5e5ea;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--blue);
+    transition: width 0.3s ease, background 0.3s ease;
+  }
+
+  .log-card {
+    background: var(--surface);
+    border-radius: 12px;
+    border: 1px solid rgba(0, 0, 0, 0.05);
+    padding: 12px 16px;
+    margin-top: auto;
+  }
+  .log-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .log-card-head span {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .log-line {
+    display: grid;
+    grid-template-columns: 62px 1fr;
+    gap: 12px;
+    font-size: 12.5px;
+    line-height: 1.65;
+    padding: 2px 0;
+  }
+  .log-line time {
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11.5px;
+  }
+
+  /* Pairing Panel */
+  .pair-box {
+    display: grid;
+    grid-template-columns: 148px 1fr;
+    gap: 18px;
+    align-items: center;
+    padding: 18px;
+  }
+  .qr-frame {
+    width: 148px;
+    height: 148px;
+    border-radius: 12px;
+    background: #ffffff;
+    border: 1px solid var(--separator);
+    padding: 10px;
+    display: grid;
+    place-items: center;
+  }
+  .pair-code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    margin: 6px 0 8px;
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translate(-50%, 16px);
+    background: rgba(29, 29, 31, 0.92);
+    color: #ffffff;
+    font-size: 13px;
+    padding: 10px 18px;
+    border-radius: 999px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    z-index: 40;
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  /* Responsive */
+  @media (max-width: 1260px) {
+    .stage[data-mode="board"] {
+      grid-template-columns: 356px 350px;
+      justify-content: center;
+    }
+    .stage[data-mode="board"] .panel-admin-col {
+      grid-column: 1 / -1;
+      max-width: 740px;
+    }
+  }
+  @media (max-width: 780px) {
+    .app-shell { padding: 14px 14px 30px; }
+    .stage[data-mode="board"] {
+      grid-template-columns: 1fr;
+    }
+    .mac-window { grid-template-columns: 1fr; min-height: auto; }
+    .mac-sidebar {
+      border-right: 0;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+      padding: 12px;
+    }
+    .traffic-lights, .mac-sidebar-foot { display: none; }
+    .mac-nav { flex-direction: row; overflow-x: auto; }
+    .mac-nav-btn { white-space: nowrap; }
+    .pair-box { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="proto-header">
+    <div class="proto-brand">
+      <h1>Tesla Sentry Gateway</h1>
+      <p>Apple 风格高保真可交互原型 · iOS App 与 F50 本地管理后台</p>
+    </div>
+    <div class="proto-controls">
+      <div class="segmented" role="tablist" aria-label="视图模式">
+        <button type="button" class="active" data-mode-btn="board" role="tab" aria-selected="true">三栏总览</button>
+        <button type="button" data-mode-btn="ios" role="tab" aria-selected="false">iOS App</button>
+        <button type="button" data-mode-btn="admin" role="tab" aria-selected="false">F50 管理后台</button>
+      </div>
+      <label class="scenario-wrap">
+        <span>摄像头</span>
+        <select id="cameraCountSelect" aria-label="摄像头路数">
+          <option value="6" selected>6 路（含 B 柱）</option>
+          <option value="4">4 路（传统）</option>
+        </select>
+      </label>
+      <label class="scenario-wrap">
+        <span>状态模拟</span>
+        <select id="scenarioSelect" aria-label="状态模拟">
+          <option value="normal">正常在线 · SEI 遥测</option>
+          <option value="rolling">近实时降级 · 18s 滚动片段</option>
+          <option value="no-sei">无遥测片段 · 自动隐藏</option>
+          <option value="usb-error">异常 · USB 存储断开</option>
+          <option value="ts-offline">异常 · Tailscale 断线</option>
+        </select>
+      </label>
+    </div>
+  </header>
+
+  <main class="stage" id="stage" data-mode="board">
+    <!-- ==================== 1. LEFT: iOS App ==================== -->
+    <section class="col-wrap panel-ios-col" aria-label="iOS App 原型">
+      <div class="iphone">
+        <div class="iphone-screen">
+          <div class="ios-statusbar">
+            <span>9:41</span>
+            <div class="dynamic-island" aria-hidden="true"></div>
+            <div class="status-icons" aria-hidden="true">
+              <svg width="16" height="11" viewBox="0 0 16 11" fill="currentColor"><rect x="0" y="6.5" width="2.6" height="4.5" rx="0.8"/><rect x="4.2" y="4.5" width="2.6" height="6.5" rx="0.8"/><rect x="8.4" y="2.2" width="2.6" height="8.8" rx="0.8"/><rect x="12.6" y="0" width="2.6" height="11" rx="0.8"/></svg>
+              <svg width="22" height="11" viewBox="0 0 22 11" fill="none"><rect x="0.7" y="0.7" width="18" height="9.6" rx="2.5" stroke="currentColor" stroke-width="1.2"/><rect x="2.5" y="2.5" width="13.5" height="6" rx="1.2" fill="currentColor"/><path d="M20.2 3.8V7.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            </div>
+          </div>
+
+          <div class="ios-scroll">
+            <!-- PAGE: OVERVIEW -->
+            <div class="ios-page active" data-ios-page="overview">
+              <div class="ios-header">
+                <h2>车库里的 Model Y</h2>
+                <div class="status-inline">
+                  <span class="dot" id="iosStatusDot"></span>
+                  <span id="iosStatusText">网关在线</span>
+                </div>
+              </div>
+
+              <div class="ios-alert" id="iosAlertBanner" role="status">
+                <div id="iosAlertBody"></div>
+              </div>
+
+              <div class="cam-grid" id="overviewCamGrid">
+                <button type="button" class="cam-tile" data-cam-jump="front" aria-label="查看前视摄像头">
+                  <div class="cam-svg-slot" data-scene="front"></div>
+                  <span class="cam-label">前视</span>
+                  <span class="cam-badge"><i></i>LIVE</span>
+                </button>
+                <button type="button" class="cam-tile" data-cam-jump="back" aria-label="查看后视摄像头">
+                  <div class="cam-svg-slot" data-scene="back"></div>
+                  <span class="cam-label">后视</span>
+                </button>
+                <button type="button" class="cam-tile" data-cam-jump="left" aria-label="查看左侧摄像头">
+                  <div class="cam-svg-slot" data-scene="left"></div>
+                  <span class="cam-label">左侧</span>
+                </button>
+                <button type="button" class="cam-tile" data-cam-jump="right" aria-label="查看右侧摄像头">
+                  <div class="cam-svg-slot" data-scene="right"></div>
+                  <span class="cam-label">右侧</span>
+                </button>
+              </div>
+              <div class="overview-more-cams" id="overviewMoreCamsWrap">
+                <button type="button" class="overview-more-btn" id="overviewMoreCamsBtn">查看全部 6 路 ›</button>
+              </div>
+
+              <div id="iosTelemetrySection">
+                <h3 class="ios-section-title">视频遥测</h3>
+                <div class="ios-card ios-telemetry-card" id="iosOverviewTelemetryGrid"></div>
+              </div>
+
+              <h3 class="ios-section-title">最近事件</h3>
+              <div class="ios-card" id="overviewEventList"></div>
+            </div>
+
+            <!-- PAGE: EVENTS -->
+            <div class="ios-page" data-ios-page="events">
+              <div class="ios-header">
+                <h2>事件记录</h2>
+                <div class="status-inline">
+                  <span class="dot" data-mirror-dot></span>
+                  <span data-mirror-status>网关在线 · 共 3 条示例事件</span>
+                </div>
+              </div>
+              <div class="filter-bar" id="eventFilterBar">
+                <button type="button" class="pill active" data-filter="all">全部</button>
+                <button type="button" class="pill" data-filter="sentry">哨兵事件</button>
+                <button type="button" class="pill" data-filter="recent">行车记录</button>
+                <button type="button" class="pill" data-filter="saved">已保存</button>
+              </div>
+              <div class="ios-section-kicker">时间线</div>
+              <div class="ios-card" id="fullEventList"></div>
+            </div>
+
+            <!-- PAGE: LIVE -->
+            <div class="ios-page" data-ios-page="live">
+              <div class="ios-header">
+                <div class="live-header-row">
+                  <div>
+                    <h2>实时画面</h2>
+                    <div class="status-inline">
+                      <span class="dot" id="liveDot"></span>
+                      <span id="liveModeStatus">实时预览 · 延迟约 1.8 秒</span>
+                    </div>
+                  </div>
+                  <div class="live-layout-seg" role="tablist" aria-label="实时画面布局">
+                    <button type="button" class="active" data-live-layout="quad" aria-selected="true">多路</button>
+                    <button type="button" data-live-layout="single" aria-selected="false">单路</button>
+                  </div>
+                </div>
+              </div>
+              <div class="live-stage">
+                <div class="live-quad" id="liveQuadView"></div>
+                <div class="live-single" id="liveSingleView" hidden>
+                  <div class="cam-svg-slot" id="liveSvgHost" data-scene="front"></div>
+                  <span class="cam-label" id="liveCamLabel">前视</span>
+                  <span class="cam-badge" id="liveBadge" data-live-badge><i></i>LIVE</span>
+                  <button type="button" class="live-back-quad" id="backToQuadBtn">多路同看</button>
+                </div>
+              </div>
+              <div class="live-meta-bar">
+                <span id="liveMetaLeft">6 路同步预览 · 点击画面放大</span>
+                <span id="liveMetaRight">高清</span>
+              </div>
+              <div class="live-cam-switcher" id="liveCamSwitcher" hidden></div>
+              <div id="iosLiveTelemetrySection">
+                <div class="ios-section-kicker">视频遥测</div>
+                <div class="ios-card ios-telemetry-card" id="iosLiveTelemetryGrid"></div>
+              </div>
+            </div>
+
+            <!-- PAGE: DEVICE -->
+            <div class="ios-page" data-ios-page="device">
+              <div class="ios-header">
+                <h2>设备</h2>
+                <div class="status-inline">
+                  <span class="dot" data-mirror-dot></span>
+                  <span data-mirror-status>F50 车库网关在线</span>
+                </div>
+              </div>
+              <div class="ios-section-kicker">连接与网络</div>
+              <div class="ios-card">
+                <div class="ios-row">
+                  <span class="row-body">
+                    <span class="row-title">Tailscale 节点</span>
+                    <span class="row-sub">f50-model-y.tailnet · 100.92.18.7</span>
+                  </span>
+                  <span class="row-right" id="deviceTsVal">已连接</span>
+                </div>
+                <div class="ios-row">
+                  <span class="row-body">
+                    <span class="row-title">最近同步</span>
+                  </span>
+                  <span class="row-right">刚刚</span>
+                </div>
+              </div>
+              <div class="ios-section-kicker">存储与解析</div>
+              <div class="ios-card">
+                <div class="ios-row">
+                  <span class="row-body">
+                    <span class="row-title">TeslaCam 存储</span>
+                    <span class="row-sub" id="deviceStorageSub">可用 412 GB · 8,642 个片段</span>
+                  </span>
+                  <span class="row-right" id="deviceStorageVal">正常</span>
+                </div>
+                <div class="ios-row">
+                  <span class="row-body">
+                    <span class="row-title">视频遥测解析</span>
+                    <span class="row-sub">按视频片段自动读取，缺失字段自动隐藏</span>
+                  </span>
+                  <span class="row-right">已启用</span>
+                </div>
+              </div>
+              <div class="ios-card">
+                <button type="button" class="ios-row" id="iosRepairBtn">
+                  <span class="row-body"><span class="row-title" style="color:var(--blue)">重新扫码配对</span></span>
+                  <span class="row-right"><span class="chevron">›</span></span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- iOS Bottom Tab Bar -->
+          <nav class="ios-tabbar" aria-label="iOS 底部导航">
+            <button type="button" class="ios-tab active" data-ios-tab="overview">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M7 20h10"/></svg>
+              <span>概览</span>
+            </button>
+            <button type="button" class="ios-tab" data-ios-tab="events">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+              <span>事件</span>
+            </button>
+            <button type="button" class="ios-tab" data-ios-tab="live">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="10.2,8.8 15.8,12 10.2,15.2" fill="currentColor" stroke="none"/></svg>
+              <span>实时</span>
+            </button>
+            <button type="button" class="ios-tab" data-ios-tab="device">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>设备</span>
+            </button>
+          </nav>
+          <div class="home-indicator" aria-hidden="true"></div>
+
+          <!-- In-phone modal host (used when in iOS-only mode) -->
+          <div class="phone-sheet-backdrop" id="phoneSheetBackdrop">
+            <div class="phone-sheet-inner" id="phoneSheetSlot"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 2. CENTER: Event Detail Sheet ==================== -->
+    <section class="col-wrap panel-sheet-col" id="boardSheetSlot" aria-label="事件详情与视频遥测">
+      <div class="sheet-stack-cap" aria-hidden="true"></div>
+      <article class="detail-sheet" id="detailSheetCard">
+        <header class="sheet-head">
+          <h3 id="detailTitle">哨兵事件 · 前方</h3>
+          <p id="detailSub">今天 14:32 · 4 个片段</p>
+          <button type="button" class="sheet-close-btn" id="closePhoneSheet" aria-label="关闭详情">✕</button>
+        </header>
+
+        <div class="player-box">
+          <div class="player-viewport">
+            <div class="cam-svg-slot" id="playerSvgHost" data-scene="front"></div>
+            <div class="detail-multi-grid" id="detailMultiGrid" hidden></div>
+            <div class="tesla-video-hud" id="playerHudOverlay" aria-label="视频画面遥测 HUD"></div>
+            <span class="player-cam-tag" id="playerCamTag">前视摄像头</span>
+            <span class="player-time-tag" id="playerTimeTag">00:14 / 01:00</span>
+          </div>
+          <div class="player-controls">
+            <button type="button" class="play-btn" id="playToggleBtn" aria-label="播放或暂停">
+              <svg id="playIcon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><polygon points="3.5,2 14,8 3.5,14"/></svg>
+            </button>
+            <input type="range" class="scrubber" id="playerScrubber" min="0" max="60" value="14" aria-label="视频播放进度" />
+            <button type="button" class="detail-layout-btn" id="detailLayoutToggle">多路</button>
+          </div>
+        </div>
+
+        <div class="sheet-body">
+          <div class="cam-tabs" id="detailCamTabs"></div>
+
+          <div id="detailTelemetrySection">
+            <div class="telemetry-panel" id="telemetryGrid"></div>
+          </div>
+
+          <div class="sheet-action-row">
+            <button type="button" class="sheet-action-btn" id="downloadClipBtn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              下载原片
+            </button>
+            <button type="button" class="sheet-action-btn" id="shareClipBtn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+              分享片段
+            </button>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ==================== 3. RIGHT: F50 Desktop Web Console ==================== -->
+    <section class="col-wrap panel-admin-col" aria-label="F50 本地网页管理后台">
+      <div class="mac-window">
+        <aside class="mac-sidebar">
+          <div class="traffic-lights" aria-hidden="true">
+            <span class="tl r"></span><span class="tl y"></span><span class="tl g"></span>
+          </div>
+          <nav class="mac-nav" aria-label="管理后台导航">
+            <button type="button" class="mac-nav-btn active" data-admin-tab="overview">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+              <span>总览</span>
+            </button>
+            <button type="button" class="mac-nav-btn" data-admin-tab="storage">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/><path d="M4 11.5v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+              <span>存储与视频</span>
+            </button>
+            <button type="button" class="mac-nav-btn" data-admin-tab="pairing">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18h2"/></svg>
+              <span>手机配对</span>
+            </button>
+            <button type="button" class="mac-nav-btn" data-admin-tab="logs">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+              <span>日志诊断</span>
+            </button>
+            <button type="button" class="mac-nav-btn" data-admin-tab="upgrade">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>系统升级</span>
+            </button>
+          </nav>
+
+          <div class="mac-sidebar-foot">
+            <strong>F50 车库网关</strong>
+            OpenWrt · 192.168.8.1<br/>
+            <span id="sidebarTsIp">100.92.18.7</span>
+          </div>
+        </aside>
+
+        <div class="mac-main">
+          <header class="mac-header">
+            <div>
+              <h2 id="adminTitle">总览</h2>
+              <p id="adminSub">设备与存储状态 · Tailscale 已连接</p>
+            </div>
+            <button type="button" class="btn-primary" id="quickPairBtn">生成配对码</button>
+          </header>
+
+          <div class="mac-body">
+            <!-- ADMIN TAB 1: OVERVIEW -->
+            <div class="admin-tab-panel active" data-admin-panel="overview">
+              <div class="settings-group">
+                <div class="settings-row">
+                  <span class="s-label">USB 存储</span>
+                  <span class="s-val ok" id="ovUsbVal"><span class="dot" id="ovUsbDot"></span><span id="ovUsbText">已连接</span></span>
+                </div>
+                <div class="settings-row">
+                  <span class="s-label">视频片段</span>
+                  <span class="s-val" id="ovClipCount">8,642</span>
+                </div>
+                <div class="settings-row">
+                  <span class="s-label">可用空间</span>
+                  <div class="storage-stack">
+                    <span class="s-val" id="ovSpaceVal">412 GB</span>
+                    <div class="progress-track"><div class="progress-fill" id="ovSpaceBar" style="width: 68%"></div></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-group">
+                <div class="settings-row">
+                  <span class="s-label">视频遥测解析</span>
+                  <span class="s-val">MP4 / SEI</span>
+                </div>
+                <div class="settings-row">
+                  <span class="s-label">当前片段</span>
+                  <span class="s-val" id="ovSeiStatus">检测到 3 项字段</span>
+                </div>
+              </div>
+
+              <div class="log-card">
+                <div class="log-card-head">
+                  <span>最近诊断日志</span>
+                  <button type="button" class="toggle-missing" id="copyDiagQuick">复制诊断信息</button>
+                </div>
+                <div id="overviewLogLines"></div>
+              </div>
+            </div>
+
+            <!-- ADMIN TAB 2: STORAGE & VIDEO -->
+            <div class="admin-tab-panel" data-admin-panel="storage">
+              <div class="settings-group">
+                <div class="settings-row">
+                  <span class="s-label">连接模式<span class="s-sub">优先 USB Gadget 模拟 U 盘，异常可切外置读卡</span></span>
+                  <span class="s-val" id="stModeVal">USB Gadget（只读安全扫描）</span>
+                </div>
+                <div class="settings-row">
+                  <span class="s-label">TeslaCam 目录<span class="s-sub">RecentClips · SavedClips · SentryClips</span></span>
+                  <span class="s-val ok" id="stDirVal"><span class="dot"></span>已识别</span>
+                </div>
+                <div class="settings-row">
+                  <span class="s-label">已识别摄像头<span class="s-sub">按文件目录自动适配 4 路 / 6 路</span></span>
+                  <span class="s-val" id="stCamSummary">6 路（前 / 后 / 左B柱 / 右B柱 / 左 / 右）</span>
+                </div>
+                <div class="settings-row">
+                  <span class="s-label">原始文件保护</span>
+                  <span class="s-val muted">只读不修改 · 不自动删除</span>
+                </div>
+                <div class="settings-row">
+                  <span class="s-label">未识别 / 加密片段</span>
+                  <span class="s-val muted">0 个（标记 unsupported）</span>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:10px;">
+                <button type="button" class="btn-secondary" id="rescanBtn">立即增量扫描</button>
+              </div>
+            </div>
+
+            <!-- ADMIN TAB 3: PAIRING -->
+            <div class="admin-tab-panel" data-admin-panel="pairing">
+              <div class="settings-group">
+                <div class="pair-box">
+                  <div class="qr-frame" id="qrHost" aria-label="一次性配对二维码"></div>
+                  <div>
+                    <div class="s-label">一次性配对码</div>
+                    <div class="pair-code" id="pairCodeText">8492-3107</div>
+                    <div class="s-sub" style="margin-bottom:12px;">有效期 <strong id="pairCountdown">09:58</strong> · 仅允许使用一次 · 服务端只保存哈希</div>
+                    <button type="button" class="btn-secondary" id="regenPairBtn">重新生成配对码</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-group">
+                <div class="settings-row">
+                  <span class="s-label">iPhone 15 Pro Max<span class="s-sub">Tailscale 100.64.0.11 · 今天 14:35 活跃</span></span>
+                  <button type="button" class="btn-danger" id="revokeDeviceBtn">撤销绑定</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- ADMIN TAB 4: LOGS -->
+            <div class="admin-tab-panel" data-admin-panel="logs">
+              <div class="settings-group" style="padding:12px 16px;">
+                <div class="log-card-head">
+                  <span>实时运行记录</span>
+                  <button type="button" class="btn-secondary" id="copyDiagFull">复制诊断信息</button>
+                </div>
+                <div id="fullLogLines"></div>
+              </div>
+            </div>
+
+            <!-- ADMIN TAB 5: UPGRADE -->
+            <div class="admin-tab-panel" data-admin-panel="upgrade">
+              <div class="settings-group">
+                <div class="settings-row">
+                  <span class="s-label">网关服务版本</span>
+                  <span class="s-val">v0.1.0-openwrt-arm64</span>
+                </div>
+                <div class="settings-row">
+                  <span class="s-label">OpenWrt 守护进程</span>
+                  <span class="s-val ok"><span class="dot"></span>procd 运行中</span>
+                </div>
+                <div class="settings-row">
+                  <span class="s-label">升级策略</span>
+                  <span class="s-val muted">保留 /etc/tesla-sentry 配置与回滚点</span>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:flex-end;">
+                <button type="button" class="btn-secondary" id="checkUpdateBtn">检查新版本</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  // ==================== Realistic Garage Dashcam SVG Renderer ====================
+  const CAM_LABELS = {
+    front: '前视',
+    back: '后视',
+    left_pillar: '左B柱',
+    right_pillar: '右B柱',
+    left: '左侧',
+    right: '右侧'
+  };
+  const CAM_PROFILES = {
+    4: ['front', 'back', 'left', 'right'],
+    6: ['front', 'back', 'left_pillar', 'right_pillar', 'left', 'right']
+  };
+
+  function buildGarageSVG(cam, tick = 0) {
+    const shift = Math.sin(tick * 0.25) * 1.8;
+    const carShift = cam === 'front' ? shift : -shift;
+    const palettes = {
+      front:        { ceil: '#25272b', wall: '#34373d', floor: '#44464b', accent: '#dfe3e8' },
+      back:         { ceil: '#282a2f', wall: '#373a40', floor: '#47494f', accent: '#d6dce3' },
+      left_pillar:  { ceil: '#23262c', wall: '#32363d', floor: '#41454c', accent: '#d7dde5' },
+      right_pillar: { ceil: '#27292e', wall: '#363940', floor: '#45484e', accent: '#dde1e8' },
+      left:         { ceil: '#22252a', wall: '#30343a', floor: '#3e4248', accent: '#cfd6de' },
+      right:        { ceil: '#26282c', wall: '#35383e', floor: '#43454a', accent: '#dce0e6' }
+    };
+    const p = palettes[cam] || palettes.front;
+
+    const sceneExtras = {
+      front: `
+        <!-- Parked cars on left & right -->
+        <g transform="translate(${carShift.toFixed(1)},0)">
+          <path d="M8 148 L52 126 L98 128 L108 148 L108 178 L8 178 Z" fill="#181a1e"/>
+          <path d="M22 136 L55 129 L88 131 L92 142 L20 142 Z" fill="#2c3138"/>
+          <ellipse cx="94" cy="153" rx="6" ry="2.5" fill="#d9dee5" opacity="0.55"/>
+          <path d="M266 138 L314 126 L360 132 L360 176 L262 176 Z" fill="#c9ccd1"/>
+          <path d="M276 135 L312 129 L346 133 L342 143 L274 143 Z" fill="#24272d"/>
+          <ellipse cx="277" cy="152" rx="7" ry="2.4" fill="#ffffff" opacity="0.8"/>
+          <ellipse cx="332" cy="154" rx="5" ry="2.2" fill="#e6e9ef" opacity="0.6"/>
+        </g>`,
+      back: `
+        <g transform="translate(${carShift.toFixed(1)},0)">
+          <rect x="64" y="84" width="22" height="92" fill="#26292e"/>
+          <rect x="278" y="82" width="24" height="94" fill="#26292e"/>
+          <path d="M18 145 L72 134 L94 148 L94 176 L18 176 Z" fill="#202328"/>
+          <path d="M268 142 L322 132 L352 144 L352 176 L268 176 Z" fill="#b4b8bf"/>
+          <path d="M126 178 L156 138 M234 178 L204 138" stroke="#9ea3ab" stroke-width="2" opacity="0.45"/>
+        </g>`,
+      left_pillar: `
+        <g transform="translate(${(shift * 0.6).toFixed(1)},0)">
+          <polygon points="0,124 88,142 88,220 0,220" fill="#17191d" opacity="0.72"/>
+          <rect x="148" y="66" width="26" height="106" fill="#262930"/>
+          <rect x="148" y="136" width="26" height="12" fill="#cfd4dc" opacity="0.32"/>
+          <path d="M196 142 L262 132 L292 148 L292 174 L196 174 Z" fill="#202329"/>
+          <line x1="92" y1="184" x2="184" y2="146" stroke="#b9bec7" stroke-width="2" opacity="0.38"/>
+        </g>`,
+      right_pillar: `
+        <g transform="translate(${(-shift * 0.6).toFixed(1)},0)">
+          <polygon points="360,124 272,142 272,220 360,220" fill="#17191d" opacity="0.72"/>
+          <rect x="184" y="66" width="26" height="106" fill="#282b31"/>
+          <rect x="184" y="136" width="26" height="12" fill="#cfd4dc" opacity="0.32"/>
+          <path d="M68 140 L138 130 L166 146 L166 174 L68 174 Z" fill="#b8bcc4"/>
+          <line x1="268" y1="184" x2="178" y2="146" stroke="#b9bec7" stroke-width="2" opacity="0.38"/>
+        </g>`,
+      left: `
+        <g>
+          <rect x="114" y="64" width="28" height="114" fill="#24272c"/>
+          <rect x="114" y="138" width="28" height="14" fill="#b7babf" opacity="0.35"/>
+          <rect x="242" y="78" width="18" height="84" fill="#272a30"/>
+          <path d="M16 144 L86 128 L112 144 L112 178 L16 178 Z" fill="#17191d"/>
+          <path d="M164 146 L224 138 L238 150 L238 168 L164 168 Z" fill="#262a31"/>
+        </g>`,
+      right: `
+        <g>
+          <rect x="78" y="76" width="20" height="90" fill="#26292e"/>
+          <rect x="218" y="62" width="32" height="116" fill="#2c3036"/>
+          <rect x="218" y="140" width="32" height="16" fill="#cfd3d9" opacity="0.32"/>
+          <path d="M270 144 L344 130 L360 146 L360 178 L270 178 Z" fill="#1c1f24"/>
+          <path d="M112 176 L154 142" stroke="#b0b5bd" stroke-width="2" opacity="0.4"/>
+        </g>`
+    };
+
+    return `<svg viewBox="0 0 360 220" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="ceil-${cam}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${p.ceil}"/>
+          <stop offset="100%" stop-color="${p.wall}"/>
+        </linearGradient>
+        <linearGradient id="floor-${cam}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#35383e"/>
+          <stop offset="100%" stop-color="${p.floor}"/>
+        </linearGradient>
+        <radialGradient id="glow-${cam}" cx="50%" cy="22%" r="58%">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect width="360" height="116" fill="url(#ceil-${cam})"/>
+      <rect y="116" width="360" height="104" fill="url(#floor-${cam})"/>
+      <rect width="360" height="220" fill="url(#glow-${cam})"/>
+      <!-- Perspective Ceiling Beams & Fluorescent Strips -->
+      <path d="M0 18 L142 98 M360 18 L218 98 M0 56 L132 108 M360 56 L228 108" stroke="#1b1d21" stroke-width="2" opacity="0.55"/>
+      <rect x="132" y="20" width="96" height="4" rx="2" fill="${p.accent}" opacity="0.88"/>
+      <rect x="150" y="54" width="60" height="3" rx="1.5" fill="${p.accent}" opacity="0.72"/>
+      <rect x="163" y="80" width="34" height="2.4" rx="1.2" fill="${p.accent}" opacity="0.55"/>
+      <!-- Structural Pillars -->
+      <rect x="28" y="38" width="24" height="116" fill="#23262b" opacity="0.85"/>
+      <rect x="308" y="38" width="24" height="116" fill="#23262b" opacity="0.85"/>
+      <rect x="116" y="76" width="14" height="62" fill="#292c32" opacity="0.8"/>
+      <rect x="230" y="76" width="14" height="62" fill="#292c32" opacity="0.8"/>
+      <!-- Floor Lane Reflection -->
+      <polygon points="154,126 206,126 244,220 116,220" fill="#ffffff" opacity="0.06"/>
+      <line x1="180" y1="132" x2="180" y2="218" stroke="#c8cdd5" stroke-width="1.5" stroke-dasharray="10 8" opacity="0.22"/>
+      ${sceneExtras[cam] || ''}
+      <!-- Subtle vignette -->
+      <rect width="360" height="220" fill="none" stroke="rgba(0,0,0,0.22)" stroke-width="12"/>
+    </svg>`;
+  }
+
+  // ==================== Mock Dataset ====================
+  const EVENTS = [
+    {
+      id: 'evt-1',
+      type: 'sentry',
+      title: '哨兵事件 · 前方',
+      timeLabel: '今天 14:32',
+      clips: 4,
+      defaultCam: 'front',
+      hasSei: true,
+      telemetry: { speed: 0, gear: 'P', steer: 0, turnSignal: null, brake: false, gps: null, ap: false }
+    },
+    {
+      id: 'evt-2',
+      type: 'recent',
+      title: '行车记录 · 停车场',
+      timeLabel: '今天 12:08',
+      clips: 4,
+      defaultCam: 'right',
+      hasSei: true,
+      telemetry: { speed: 18, gear: 'D', steer: -14, turnSignal: 'right', brake: false, gps: '31.23°N, 121.47°E', ap: false }
+    },
+    {
+      id: 'evt-3',
+      type: 'saved',
+      title: '已保存 · 地下入口',
+      timeLabel: '昨天 21:15',
+      clips: 4,
+      defaultCam: 'back',
+      hasSei: false,
+      telemetry: null
+    }
+  ];
+
+  const BASE_LOGS = [
+    { time: '14:32:10', text: '完成视频 SEI 遥测解析' },
+    { time: '14:31:55', text: 'Tailscale 节点连接正常' },
+    { time: '14:30:02', text: 'USB 存储空间挂载成功' },
+    { time: '14:15:18', text: '增量扫描完成，新增 4 个片段' },
+    { time: '13:40:00', text: 'F50 procd 守护进程状态健康' }
+  ];
+
+  const state = {
+    mode: 'board',
+    cameraCount: 6,
+    scenario: 'normal',
+    iosTab: 'overview',
+    adminTab: 'overview',
+    filter: 'all',
+    selectedEventId: 'evt-1',
+    detailCam: 'front',
+    detailLayout: 'single',
+    liveCam: 'front',
+    liveLayout: 'quad',
+    playing: false,
+    playSec: 14,
+    pairSeconds: 598,
+    logs: [...BASE_LOGS]
+  };
+
+  // ==================== DOM Refs ====================
+  const stage = document.getElementById('stage');
+  const cameraCountSelect = document.getElementById('cameraCountSelect');
+  const scenarioSelect = document.getElementById('scenarioSelect');
+  const detailSheetCard = document.getElementById('detailSheetCard');
+  const boardSheetSlot = document.getElementById('boardSheetSlot');
+  const phoneSheetSlot = document.getElementById('phoneSheetSlot');
+  const phoneSheetBackdrop = document.getElementById('phoneSheetBackdrop');
+  const closePhoneSheet = document.getElementById('closePhoneSheet');
+  const toastEl = document.getElementById('toast');
+
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+  }
+
+  function currentEvent() {
+    return EVENTS.find(e => e.id === state.selectedEventId) || EVENTS[0];
+  }
+
+  function activeCams() {
+    return CAM_PROFILES[state.cameraCount] || CAM_PROFILES[6];
+  }
+
+  // ==================== Render Cameras & Live View ====================
+  function initCameraThumbs() {
+    document.querySelectorAll('#overviewCamGrid .cam-svg-slot').forEach(slot => {
+      slot.innerHTML = buildGarageSVG(slot.dataset.scene, 0);
+    });
+  }
+
+  function syncLiveBadges() {
+    const sc = state.scenario;
+    document.querySelectorAll('[data-live-badge]').forEach(b => {
+      if (sc === 'ts-offline') {
+        b.style.display = 'none';
+      } else if (sc === 'rolling') {
+        b.style.display = 'inline-flex';
+        b.innerHTML = '约 18s';
+      } else {
+        b.style.display = 'inline-flex';
+        b.innerHTML = '<i></i>LIVE';
+      }
+    });
+  }
+
+  function renderCameraProfile() {
+    const cams = activeCams();
+    if (!cams.includes(state.liveCam)) state.liveCam = 'front';
+    if (!cams.includes(state.detailCam)) state.detailCam = 'front';
+
+    // Overview "查看全部 6 路" link only shown when >4 cameras
+    const moreWrap = document.getElementById('overviewMoreCamsWrap');
+    const moreBtn = document.getElementById('overviewMoreCamsBtn');
+    moreWrap.hidden = cams.length <= 4;
+    moreBtn.textContent = `查看全部 ${cams.length} 路 ›`;
+
+    // Admin storage summary
+    const labelsText = cams.map(c => CAM_LABELS[c]).join(' / ');
+    document.getElementById('stCamSummary').textContent = `${cams.length} 路（${labelsText}）`;
+
+    // Rebuild live multi-cam grid (2x2 for 4 cams, 2x3 for 6 cams)
+    const quadEl = document.getElementById('liveQuadView');
+    quadEl.innerHTML = cams.map(cam => `
+      <button type="button" class="live-quad-cell" data-quad-cam="${cam}" aria-label="放大${CAM_LABELS[cam]}">
+        <div class="cam-svg-slot" data-scene="${cam}">${buildGarageSVG(cam, 0)}</div>
+        <span class="cam-label">${CAM_LABELS[cam]}</span>
+        <span class="cam-badge" data-live-badge><i></i>LIVE</span>
+      </button>
+    `).join('');
+
+    quadEl.querySelectorAll('[data-quad-cam]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.liveCam = btn.dataset.quadCam;
+        state.liveLayout = 'single';
+        renderLiveLayout();
+      });
+    });
+
+    // Rebuild live single-cam horizontal switcher
+    const liveSw = document.getElementById('liveCamSwitcher');
+    liveSw.innerHTML = cams.map(cam => `
+      <button type="button" class="live-cam-btn ${cam === state.liveCam ? 'active' : ''}" data-live-cam="${cam}">${CAM_LABELS[cam]}</button>
+    `).join('');
+    liveSw.querySelectorAll('[data-live-cam]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.liveCam = btn.dataset.liveCam;
+        renderLiveLayout();
+      });
+    });
+
+    renderLiveLayout();
+    syncLiveBadges();
+    renderEventLists();
+    renderDetailSheet();
+  }
+
+  function renderLiveLayout() {
+    const cams = activeCams();
+    const isQuad = state.liveLayout === 'quad';
+    document.getElementById('liveQuadView').hidden = !isQuad;
+    document.getElementById('liveSingleView').hidden = isQuad;
+    document.getElementById('liveCamSwitcher').hidden = isQuad;
+    document.getElementById('liveMetaLeft').textContent = isQuad
+      ? `${cams.length} 路同步预览 · 点击画面放大`
+      : `${CAM_LABELS[state.liveCam]}摄像头`;
+    document.querySelectorAll('[data-live-layout]').forEach(btn => {
+      const active = btn.dataset.liveLayout === state.liveLayout;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    if (!isQuad) {
+      document.getElementById('liveSvgHost').innerHTML = buildGarageSVG(state.liveCam, 0);
+      document.getElementById('liveCamLabel').textContent = CAM_LABELS[state.liveCam];
+      document.querySelectorAll('[data-live-cam]').forEach(b => b.classList.toggle('active', b.dataset.liveCam === state.liveCam));
+    }
+    syncLiveBadges();
+  }
+
+  // ==================== Render Event Lists ====================
+  function renderEventLists() {
+    const ovHost = document.getElementById('overviewEventList');
+    const fullHost = document.getElementById('fullEventList');
+    const camCount = activeCams().length;
+
+    const renderRow = (ev) => `
+      <button type="button" class="ios-row ${ev.id === state.selectedEventId ? 'selected' : ''}" data-select-event="${ev.id}">
+        <span class="event-mini-thumb">${buildGarageSVG(ev.defaultCam, 0)}</span>
+        <span class="row-body">
+          <span class="row-title">${ev.title}</span>
+          <span class="row-sub">${ev.timeLabel} · ${camCount} 路片段</span>
+        </span>
+        <span class="row-right"><span class="chevron">›</span></span>
+      </button>`;
+
+    ovHost.innerHTML = EVENTS.slice(0, 2).map(renderRow).join('');
+    const filtered = state.filter === 'all' ? EVENTS : EVENTS.filter(e => e.type === state.filter);
+    fullHost.innerHTML = filtered.map(renderRow).join('');
+
+    document.querySelectorAll('[data-select-event]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const ev = EVENTS.find(x => x.id === btn.dataset.selectEvent);
+        if (!ev) return;
+        state.selectedEventId = ev.id;
+        state.detailCam = ev.defaultCam;
+        state.playSec = 14;
+        renderEventLists();
+        renderDetailSheet();
+        if (state.mode === 'ios') {
+          openPhoneSheet();
+        }
+      });
+    });
+  }
+
+  // ==================== Render Event Detail Sheet ====================
+  function formatSec(s) {
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+
+  function getTelemetrySnapshot(ev) {
+    if (state.scenario === 'no-sei' || state.scenario === 'usb-error' || state.scenario === 'ts-offline' || !ev.hasSei || !ev.telemetry) {
+      return null;
+    }
+    const t = { ...ev.telemetry };
+    if (state.playing && ev.id === 'evt-2') {
+      const wave = Math.sin(state.playSec * 0.45);
+      t.speed = Math.max(0, Math.round(18 + wave * 6));
+      t.steer = Math.round(-14 + Math.cos(state.playSec * 0.4) * 22);
+      t.brake = wave < -0.55;
+      t.turnSignal = t.steer > 6 ? 'right' : t.steer < -18 ? 'left' : null;
+    }
+    return t;
+  }
+
+  function steeringWheelSVG(deg, apOn, size = 34, color = '') {
+    const colorCss = color ? `color:${color};` : '';
+    return `<svg class="tc-wheel-svg ${apOn ? 'ap-on' : ''}" style="${colorCss}width:${size}px;height:${size}px;transform:rotate(${deg}deg)" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <circle cx="18" cy="18" r="14" stroke="currentColor" stroke-width="2.6"/>
+      <path d="M5.2 15.6C9.5 14.3 13.8 13.8 18 13.8C22.2 13.8 26.5 14.3 30.8 15.6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M18 19.5V31.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="18" cy="18" r="3.4" fill="currentColor"/>
+    </svg>`;
+  }
+
+  function turnArrowSVG(dir, size = 14) {
+    const d = dir === 'left'
+      ? 'M9.5 3.5L4 8L9.5 12.5V9.6H13V6.4H9.5V3.5Z'
+      : 'M6.5 3.5L12 8L6.5 12.5V9.6H3V6.4H6.5V3.5Z';
+    return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
+  }
+
+  function renderTeslaCluster(container, t) {
+    const gears = ['P', 'R', 'N', 'D'].map(g => `<span class="${t.gear === g ? 'active' : ''}">${g}</span>`).join('');
+    const leftTurn = (t.turnSignal === 'left' || t.turnSignal === 'hazard')
+      ? `<span class="tc-turn-icon" title="左转向灯">${turnArrowSVG('left', 14)}</span>` : '';
+    const rightTurn = (t.turnSignal === 'right' || t.turnSignal === 'hazard')
+      ? `<span class="tc-turn-icon" title="右转向灯">${turnArrowSVG('right', 14)}</span>` : '';
+    const brakeBadge = t.brake ? `<span class="tc-brake-dot">● 制动</span>` : '';
+
+    // Power / brake micro-bar (Tesla style thin bar)
+    let barStyle = 'left:50%;width:0;background:#8e8e93;';
+    if (t.brake) {
+      barStyle = 'left:28%;width:22%;background:#ff3b30;';
+    } else if (typeof t.speed === 'number' && t.speed > 0) {
+      const pct = Math.min(44, Math.round(t.speed * 1.4));
+      barStyle = `left:50%;width:${pct}%;background:#1d1d1f;`;
+    }
+
+    const metaParts = [];
+    if (t.ap) {
+      metaParts.push(`<span class="tc-chip ap-active">● Autopilot 辅助驾驶</span>`);
+    }
+    if (t.gps) {
+      metaParts.push(`<span class="tc-chip"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg>${t.gps}</span>`);
+    }
+
+    container.innerHTML = `
+      <div class="tesla-cluster">
+        <div class="tc-main">
+          <div class="tc-left">
+            <div class="tc-prnd" aria-label="挡位 ${t.gear || ''}">${gears}</div>
+            ${(leftTurn || rightTurn || brakeBadge) ? `<div class="tc-signals">${leftTurn}${rightTurn}${brakeBadge}</div>` : ''}
+          </div>
+          <div class="tc-speed" aria-label="车速 ${t.speed} 公里每小时">
+            <strong>${t.speed ?? '--'}</strong>
+            <span>km/h</span>
+          </div>
+          <div class="tc-right">
+            <div class="tc-wheel-box" aria-label="方向盘角度 ${t.steer ?? 0} 度">
+              ${steeringWheelSVG(t.steer ?? 0, !!t.ap, 34)}
+              <span class="tc-wheel-deg">${t.steer ?? 0}°</span>
+            </div>
+          </div>
+        </div>
+        <div class="tc-power-track" aria-hidden="true">
+          <div class="tc-power-fill" style="${barStyle}"></div>
+        </div>
+        ${metaParts.length ? `<div class="tc-meta-strip">${metaParts.join('')}</div>` : ''}
+      </div>
+    `;
+  }
+
+  function renderVideoHud(container, t) {
+    if (!t) {
+      container.hidden = true;
+      container.innerHTML = '';
+      return;
+    }
+    container.hidden = false;
+    const leftTurn = (t.turnSignal === 'left' || t.turnSignal === 'hazard')
+      ? `<span class="hud-turn">${turnArrowSVG('left', 13)}</span>` : '';
+    const rightTurn = (t.turnSignal === 'right' || t.turnSignal === 'hazard')
+      ? `<span class="hud-turn">${turnArrowSVG('right', 13)}</span>` : '';
+    container.innerHTML = `
+      ${leftTurn}
+      <span class="hud-gear">${t.gear || 'P'}</span>
+      <span class="hud-speed"><strong>${t.speed ?? 0}</strong><span>km/h</span></span>
+      <span class="hud-wheel-wrap">
+        ${steeringWheelSVG(t.steer ?? 0, !!t.ap, 22, t.ap ? '#0a84ff' : '#ffffff')}
+        <span class="hud-angle">${t.steer ?? 0}°</span>
+      </span>
+      ${rightTurn}
+    `;
+  }
+
+  function countTelemetryFields(t) {
+    if (!t) return 0;
+    let n = 0;
+    if (typeof t.speed === 'number') n++;
+    if (t.gear) n++;
+    if (typeof t.steer === 'number') n++;
+    if (t.turnSignal) n++;
+    if (t.gps) n++;
+    return n;
+  }
+
+  function renderDetailSheet() {
+    const ev = currentEvent();
+    const cams = activeCams();
+    const snap = getTelemetrySnapshot(ev);
+    const isMulti = state.detailLayout === 'multi';
+    const triggerCam = ev.type === 'sentry' ? ev.defaultCam : null;
+
+    document.getElementById('detailTitle').textContent = ev.title;
+    document.getElementById('detailSub').textContent = `${ev.timeLabel} · ${cams.length} 路片段`;
+    document.getElementById('playerTimeTag').textContent = `${formatSec(state.playSec)} / 01:00`;
+    document.getElementById('playerScrubber').value = String(state.playSec);
+    document.getElementById('detailLayoutToggle').textContent = isMulti ? '单路' : '多路';
+
+    const singleHost = document.getElementById('playerSvgHost');
+    const multiGrid = document.getElementById('detailMultiGrid');
+    const camTag = document.getElementById('playerCamTag');
+
+    if (isMulti) {
+      singleHost.hidden = true;
+      camTag.hidden = true;
+      multiGrid.hidden = false;
+      multiGrid.classList.toggle('cols-3', cams.length > 4);
+      multiGrid.innerHTML = cams.map(cam => `
+        <button type="button" class="detail-multi-cell" data-detail-pick="${cam}" aria-label="放大${CAM_LABELS[cam]}">
+          ${buildGarageSVG(cam, state.playSec)}
+          <span class="cam-label">${CAM_LABELS[cam]}</span>
+        </button>
+      `).join('');
+      multiGrid.querySelectorAll('[data-detail-pick]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.detailCam = btn.dataset.detailPick;
+          state.detailLayout = 'single';
+          renderDetailSheet();
+        });
+      });
+    } else {
+      singleHost.hidden = false;
+      camTag.hidden = false;
+      multiGrid.hidden = true;
+      singleHost.innerHTML = buildGarageSVG(state.detailCam, state.playSec);
+      camTag.textContent = `${CAM_LABELS[state.detailCam]}摄像头`;
+    }
+
+    // Dynamic horizontal pill switcher with Sentry trigger indicator
+    const tabsHost = document.getElementById('detailCamTabs');
+    tabsHost.innerHTML = cams.map(cam => {
+      const isTrigger = cam === triggerCam;
+      const isActive = !isMulti && cam === state.detailCam;
+      return `<button type="button" class="cam-tab-btn ${isActive ? 'active' : ''}" data-detail-cam="${cam}" title="${isTrigger ? '哨兵触发镜头' : CAM_LABELS[cam]}">
+        ${isTrigger ? '<i class="trigger-dot" aria-label="触发镜头"></i>' : ''}${CAM_LABELS[cam]}
+      </button>`;
+    }).join('');
+    tabsHost.querySelectorAll('[data-detail-cam]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.detailCam = btn.dataset.detailCam;
+        state.detailLayout = 'single';
+        renderDetailSheet();
+      });
+    });
+
+    const iosOverviewSection = document.getElementById('iosTelemetrySection');
+    const iosLiveSection = document.getElementById('iosLiveTelemetrySection');
+    const detailSection = document.getElementById('detailTelemetrySection');
+    const hudOverlay = document.getElementById('playerHudOverlay');
+    const hasData = !!snap;
+
+    iosOverviewSection.hidden = !hasData;
+    iosLiveSection.hidden = !hasData;
+    detailSection.hidden = !hasData;
+    renderVideoHud(hudOverlay, isMulti ? null : snap);
+
+    if (hasData) {
+      renderTeslaCluster(document.getElementById('iosOverviewTelemetryGrid'), snap);
+      renderTeslaCluster(document.getElementById('iosLiveTelemetryGrid'), snap);
+      renderTeslaCluster(document.getElementById('telemetryGrid'), snap);
+      document.getElementById('ovSeiStatus').textContent = `检测到 ${countTelemetryFields(snap)} 项字段`;
+    } else {
+      document.getElementById('ovSeiStatus').textContent = '无遥测数据';
+    }
+
+    document.getElementById('playIcon').innerHTML = state.playing
+      ? '<rect x="3" y="2" width="3.5" height="12" rx="1"/><rect x="9.5" y="2" width="3.5" height="12" rx="1"/>'
+      : '<polygon points="3.5,2 14,8 3.5,14"/>';
+  }
+
+  // ==================== Render Scenario & System Status ====================
+  function renderScenario() {
+    const sc = state.scenario;
+    const iosDot = document.getElementById('iosStatusDot');
+    const iosText = document.getElementById('iosStatusText');
+    const alertBox = document.getElementById('iosAlertBanner');
+    const alertBody = document.getElementById('iosAlertBody');
+    const liveDot = document.getElementById('liveDot');
+    const liveModeStatus = document.getElementById('liveModeStatus');
+    const liveBadge = document.getElementById('liveBadge');
+
+    const ovUsbDot = document.getElementById('ovUsbDot');
+    const ovUsbText = document.getElementById('ovUsbText');
+    const ovUsbVal = document.getElementById('ovUsbVal');
+    const ovSpaceBar = document.getElementById('ovSpaceBar');
+    const adminSub = document.getElementById('adminSub');
+    const deviceTsVal = document.getElementById('deviceTsVal');
+    const deviceStorageVal = document.getElementById('deviceStorageVal');
+
+    // Reset defaults
+    iosDot.className = 'dot';
+    liveDot.className = 'dot';
+    ovUsbDot.className = 'dot';
+    ovUsbVal.className = 's-val ok';
+    alertBox.className = 'ios-alert';
+    ovSpaceBar.style.background = 'var(--blue)';
+    ovSpaceBar.style.width = '68%';
+    const liveBadges = document.querySelectorAll('[data-live-badge]');
+    const setLiveBadges = (visible, html) => {
+      liveBadges.forEach(b => {
+        b.style.display = visible ? 'inline-flex' : 'none';
+        if (html) b.innerHTML = html;
+      });
+    };
+    setLiveBadges(true, '<i></i>LIVE');
+    iosText.textContent = '网关在线';
+    ovUsbText.textContent = '已连接';
+    deviceTsVal.textContent = '已连接';
+    deviceStorageVal.textContent = '正常';
+    liveModeStatus.textContent = '实时预览 · 延迟约 1.8 秒';
+    adminSub.textContent = '设备与存储状态 · Tailscale 已连接';
+
+    if (sc === 'rolling') {
+      liveDot.className = 'dot warn';
+      liveModeStatus.textContent = '近实时回放，延迟约 18 秒';
+      setLiveBadges(true, '约 18s');
+      alertBox.className = 'ios-alert warn show';
+      alertBody.innerHTML = '<strong>已切换为近实时回放</strong>当前画面延迟约 18 秒，自动播放最新录制片段。';
+    } else if (sc === 'usb-error') {
+      iosDot.className = 'dot error';
+      iosText.textContent = 'USB 存储未连接';
+      ovUsbDot.className = 'dot error';
+      ovUsbText.textContent = '未检测到存储';
+      ovUsbVal.className = 's-val err';
+      ovSpaceBar.style.width = '0%';
+      deviceStorageVal.textContent = '未连接';
+      alertBox.className = 'ios-alert error show';
+      alertBody.innerHTML = '<strong>F50 未检测到 TeslaCam 存储</strong>请检查车载 USB 连接线或重启 F50，也可在后台切换为外置 U 盘读卡模式。';
+    } else if (sc === 'ts-offline') {
+      iosDot.className = 'dot error';
+      liveDot.className = 'dot error';
+      iosText.textContent = '设备离线';
+      liveModeStatus.textContent = '设备离线';
+      setLiveBadges(false);
+      deviceTsVal.textContent = '已断线';
+      adminSub.textContent = '设备与存储状态 · Tailscale 未连接（仅本地 Wi-Fi 可达）';
+      alertBox.className = 'ios-alert error show';
+      alertBody.innerHTML = '<strong>远程连接已断开</strong>请确认手机已开启官方 Tailscale App，或连接 F50 本地 Wi-Fi 打开后台重新认证。';
+    }
+
+    document.querySelectorAll('[data-mirror-dot]').forEach(d => d.className = iosDot.className);
+    document.querySelectorAll('[data-mirror-status]').forEach(el => {
+      el.textContent = sc === 'ts-offline' ? '设备离线' : sc === 'usb-error' ? 'USB 存储异常' : '网关在线';
+    });
+
+    renderDetailSheet();
+  }
+
+  // ==================== Render Logs & QR Code ====================
+  function renderLogs() {
+    const html = (items) => items.map(l => `<div class="log-line"><time>${l.time}</time><span>${l.text}</span></div>`).join('');
+    document.getElementById('overviewLogLines').innerHTML = html(state.logs.slice(0, 3));
+    document.getElementById('fullLogLines').innerHTML = html(state.logs);
+  }
+
+  function renderQR(seedText) {
+    // Deterministic decorative crisp QR-like matrix SVG
+    let hash = 2166136261;
+    for (let i = 0; i < seedText.length; i++) {
+      hash ^= seedText.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const size = 21;
+    let rects = '';
+    const isFinder = (r, c) =>
+      (r < 7 && c < 7) || (r < 7 && c >= size - 7) || (r >= size - 7 && c < 7);
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (isFinder(r, c)) continue;
+        hash = Math.imul(hash ^ (r * 31 + c), 16777619);
+        if ((hash >>> 0) % 100 < 48) {
+          rects += `<rect x="${c * 6}" y="${r * 6}" width="5.4" height="5.4" rx="1"/>`;
+        }
+      }
+    }
+    const finder = (x, y) => `
+      <rect x="${x}" y="${y}" width="42" height="42" rx="4" fill="none" stroke="#1d1d1f" stroke-width="6"/>
+      <rect x="${x + 12}" y="${y + 12}" width="18" height="18" rx="2" fill="#1d1d1f"/>`;
+    document.getElementById('qrHost').innerHTML = `
+      <svg width="126" height="126" viewBox="0 0 126 126" fill="#1d1d1f" xmlns="http://www.w3.org/2000/svg">
+        ${finder(3, 3)}${finder(81, 3)}${finder(3, 81)}${rects}
+      </svg>`;
+  }
+
+  // ==================== View Mode & Sheet Mounting ====================
+  function openPhoneSheet() {
+    closePhoneSheet.style.display = 'inline-flex';
+    phoneSheetSlot.appendChild(detailSheetCard);
+    detailSheetCard.style.borderRadius = '24px 24px 0 0';
+    detailSheetCard.style.boxShadow = 'none';
+    phoneSheetBackdrop.classList.add('open');
+  }
+
+  function closePhoneSheetModal() {
+    phoneSheetBackdrop.classList.remove('open');
+  }
+
+  function setMode(mode) {
+    state.mode = mode;
+    stage.dataset.mode = mode;
+    document.querySelectorAll('[data-mode-btn]').forEach(btn => {
+      const active = btn.dataset.modeBtn === mode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    if (mode === 'board') {
+      closePhoneSheetModal();
+      closePhoneSheet.style.display = 'none';
+      detailSheetCard.style.borderRadius = '28px';
+      detailSheetCard.style.boxShadow = '';
+      boardSheetSlot.appendChild(detailSheetCard);
+    }
+  }
+
+  // ==================== Admin Tab Switching ====================
+  const ADMIN_META = {
+    overview: { title: '总览', sub: '设备与存储状态' },
+    storage:  { title: '存储与视频', sub: 'TeslaCam 文件与只读扫描' },
+    pairing:  { title: '手机配对', sub: '一次性二维码绑定 iPhone' },
+    logs:     { title: '日志诊断', sub: '本地运行与连通性记录' },
+    upgrade:  { title: '系统升级', sub: 'OpenWrt procd 服务与固件信息' }
+  };
+
+  function setAdminTab(tab) {
+    state.adminTab = tab;
+    document.querySelectorAll('[data-admin-tab]').forEach(b => b.classList.toggle('active', b.dataset.adminTab === tab));
+    document.querySelectorAll('[data-admin-panel]').forEach(p => p.classList.toggle('active', p.dataset.adminPanel === tab));
+    const meta = ADMIN_META[tab] || ADMIN_META.overview;
+    document.getElementById('adminTitle').textContent = meta.title;
+    const tsSuffix = state.scenario === 'ts-offline' ? 'Tailscale 未连接' : 'Tailscale 已连接';
+    document.getElementById('adminSub').textContent = `${meta.sub} · ${tsSuffix}`;
+  }
+
+  function setIosTab(tab) {
+    state.iosTab = tab;
+    document.querySelectorAll('[data-ios-tab]').forEach(b => b.classList.toggle('active', b.dataset.iosTab === tab));
+    document.querySelectorAll('[data-ios-page]').forEach(p => p.classList.toggle('active', p.dataset.iosPage === tab));
+  }
+
+  // ==================== Event Bindings ====================
+  document.querySelectorAll('[data-mode-btn]').forEach(btn => {
+    btn.addEventListener('click', () => setMode(btn.dataset.modeBtn));
+  });
+
+  cameraCountSelect.addEventListener('change', () => {
+    state.cameraCount = Number(cameraCountSelect.value);
+    renderCameraProfile();
+  });
+
+  scenarioSelect.addEventListener('change', () => {
+    state.scenario = scenarioSelect.value;
+    renderScenario();
+  });
+
+  document.querySelectorAll('[data-ios-tab]').forEach(btn => {
+    btn.addEventListener('click', () => setIosTab(btn.dataset.iosTab));
+  });
+
+  document.getElementById('overviewMoreCamsBtn').addEventListener('click', () => {
+    state.liveLayout = 'quad';
+    renderLiveLayout();
+    setIosTab('live');
+  });
+
+  document.querySelectorAll('[data-cam-jump]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.liveCam = btn.dataset.camJump;
+      state.liveLayout = 'single';
+      renderLiveLayout();
+      setIosTab('live');
+    });
+  });
+
+  document.querySelectorAll('[data-live-layout]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.liveLayout = btn.dataset.liveLayout;
+      renderLiveLayout();
+    });
+  });
+
+  document.getElementById('backToQuadBtn').addEventListener('click', () => {
+    state.liveLayout = 'quad';
+    renderLiveLayout();
+  });
+
+  document.querySelectorAll('[data-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.filter = btn.dataset.filter;
+      document.querySelectorAll('[data-filter]').forEach(b => b.classList.toggle('active', b.dataset.filter === state.filter));
+      renderEventLists();
+    });
+  });
+
+  document.getElementById('iosRepairBtn').addEventListener('click', () => {
+    if (state.mode === 'ios') setMode('board');
+    setAdminTab('pairing');
+    showToast('请在 F50 本地后台扫描一次性配对二维码');
+  });
+
+  closePhoneSheet.addEventListener('click', closePhoneSheetModal);
+  phoneSheetBackdrop.addEventListener('click', (e) => {
+    if (e.target === phoneSheetBackdrop) closePhoneSheetModal();
+  });
+
+  document.getElementById('detailLayoutToggle').addEventListener('click', () => {
+    state.detailLayout = state.detailLayout === 'multi' ? 'single' : 'multi';
+    renderDetailSheet();
+  });
+
+  document.getElementById('playToggleBtn').addEventListener('click', () => {
+    state.playing = !state.playing;
+    renderDetailSheet();
+  });
+
+  document.getElementById('playerScrubber').addEventListener('input', (e) => {
+    state.playSec = Number(e.target.value);
+    renderDetailSheet();
+  });
+
+  document.getElementById('downloadClipBtn').addEventListener('click', () => {
+    showToast(`正在下载 ${currentEvent().title}（${CAM_LABELS[state.detailCam]}）原片`);
+  });
+
+  document.getElementById('shareClipBtn').addEventListener('click', () => {
+    showToast('已准备 iOS 系统分享面板');
+  });
+
+  document.querySelectorAll('[data-admin-tab]').forEach(btn => {
+    btn.addEventListener('click', () => setAdminTab(btn.dataset.adminTab));
+  });
+
+  document.getElementById('quickPairBtn').addEventListener('click', () => {
+    setAdminTab('pairing');
+    regeneratePairCode();
+  });
+
+  function regeneratePairCode() {
+    const a = String(Math.floor(1000 + Math.random() * 9000));
+    const b = String(Math.floor(1000 + Math.random() * 9000));
+    const code = `${a}-${b}`;
+    document.getElementById('pairCodeText').textContent = code;
+    state.pairSeconds = 600;
+    renderQR(code);
+    showToast(`已生成新的一次性配对码 ${code}`);
+  }
+
+  document.getElementById('regenPairBtn').addEventListener('click', regeneratePairCode);
+  document.getElementById('revokeDeviceBtn').addEventListener('click', () => {
+    showToast('已撤销该 iPhone 访问凭据，下次需重新配对');
+  });
+
+  document.getElementById('rescanBtn').addEventListener('click', () => {
+    const now = new Date().toTimeString().slice(0, 8);
+    state.logs.unshift({ time: now, text: '手动增量扫描完成，索引保持一致（未修改原始文件）' });
+    renderLogs();
+    showToast('已完成 TeslaCam 增量扫描');
+  });
+
+  function copyDiag() {
+    const summary = `Tesla Sentry Gateway v0.1.0 | scenario=${state.scenario} | Tailscale=100.92.18.7 | SEI=MP4/SEI`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(summary).catch(() => {});
+    }
+    showToast('已复制诊断信息到剪贴板');
+  }
+  document.getElementById('copyDiagQuick').addEventListener('click', copyDiag);
+  document.getElementById('copyDiagFull').addEventListener('click', copyDiag);
+
+  document.getElementById('checkUpdateBtn').addEventListener('click', () => {
+    showToast('当前 v0.1.0 已是最新 OpenWrt 网关版本');
+  });
+
+  // ==================== Timers (Playback & Pairing Countdown) ====================
+  setInterval(() => {
+    if (state.playing) {
+      state.playSec = (state.playSec + 1) % 61;
+      renderDetailSheet();
+    }
+    if (state.pairSeconds > 0) {
+      state.pairSeconds -= 1;
+      const m = String(Math.floor(state.pairSeconds / 60)).padStart(2, '0');
+      const s = String(state.pairSeconds % 60).padStart(2, '0');
+      document.getElementById('pairCountdown').textContent = `${m}:${s}`;
+    }
+  }, 1000);
+
+  // ==================== Bootstrap ====================
+  initCameraThumbs();
+  renderCameraProfile();
+  renderLogs();
+  renderQR('8492-3107');
+  renderScenario();
+})();
+</script>
+</body>
+</html>
