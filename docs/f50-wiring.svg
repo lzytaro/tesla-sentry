@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 640" width="1120" height="640" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F7F8FA"/>
+      <stop offset="100%" stop-color="#EEF1F6"/>
+    </linearGradient>
+    <linearGradient id="f50Grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1D222B"/>
+      <stop offset="100%" stop-color="#0F1319"/>
+    </linearGradient>
+    <linearGradient id="blueGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0A84FF"/>
+      <stop offset="100%" stop-color="#0066CC"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.07"/>
+    </filter>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0071E3"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#248A3D"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#C97300"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1120" height="640" rx="22" fill="url(#bgGrad)"/>
+
+  <!-- Header -->
+  <text x="44" y="54" font-size="24" font-weight="700" fill="#1D1D1F">哨影（Tesla Sentry）· 中兴 F50 车载接线与联网拓扑图</text>
+  <text x="44" y="80" font-size="13.5" fill="#6E6E73">全私网直连，无云端中转 · 首选单线直插手套箱 USB-A（模拟 Tesla U 盘），不支持 USB Gadget 时可切备用方案</text>
+
+  <!-- ==================== SECTION 1: RECOMMENDED SINGLE-CABLE WIRING ==================== -->
+  <rect x="36" y="102" width="1048" height="316" rx="18" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.2" filter="url(#cardShadow)"/>
+  <rect x="54" y="120" width="134" height="26" rx="13" fill="#E8F3FF"/>
+  <text x="121" y="137" text-anchor="middle" font-size="12.5" font-weight="600" fill="#0066CC">推荐接法 · 单线直插</text>
+  <text x="200" y="138" font-size="15" font-weight="600" fill="#1D1D1F">F50 直接替代原厂 U 盘插入手套箱 USB-A 口（USB Gadget 模拟 U 盘）</text>
+
+  <!-- Node 1: Tesla Glovebox -->
+  <g transform="translate(60, 170)">
+    <rect width="232" height="214" rx="16" fill="#F9FAFB" stroke="#D1D5DB" stroke-width="1.2"/>
+    <!-- Car / Glovebox Icon -->
+    <rect x="18" y="18" width="42" height="42" rx="11" fill="#1D1D1F"/>
+    <path d="M28 43 L31 34 C32 31.5 34 30 37 30 L41 30 C44 30 46 31.5 47 34 L50 43 M27 43 L51 43 C52 43 52.5 44 52.5 45 L52.5 47.5 L25.5 47.5 L25.5 45 C25.5 44 26 43 27 43 Z" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
+    <circle cx="31.5" cy="45.5" r="1.4" fill="#FFFFFF"/>
+    <circle cx="46.5" cy="45.5" r="1.4" fill="#FFFFFF"/>
+
+    <text x="72" y="36" font-size="15.5" font-weight="700" fill="#1D1D1F">Tesla 手套箱</text>
+    <text x="72" y="54" font-size="12" fill="#6E6E73">原厂行车记录仪 USB-A 口</text>
+
+    <!-- Port box -->
+    <rect x="18" y="76" width="196" height="44" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect x="30" y="90" width="22" height="16" rx="3" fill="#0071E3"/>
+    <rect x="34" y="94" width="14" height="4" rx="1" fill="#FFFFFF"/>
+    <text x="62" y="96" font-size="12.5" font-weight="600" fill="#1D1D1F">手套箱 USB-A 接口</text>
+    <text x="62" y="112" font-size="11" fill="#6E6E73">拔下原厂 U 盘，改插 F50</text>
+
+    <text x="18" y="144" font-size="12" fill="#4B5563">• 车机正常写入 Sentry / Dashcam</text>
+    <text x="18" y="164" font-size="12" fill="#4B5563">• 同时向 F50 提供 5V 供电</text>
+    <text x="18" y="184" font-size="12" fill="#4B5563">• 哨兵开启时持续供电运行</text>
+  </g>
+
+  <!-- Cable 1: USB-A to Type-C -->
+  <line x1="296" y1="268" x2="412" y2="268" stroke="#0071E3" stroke-width="3.2" marker-start="url(#arrowBlue)" marker-end="url(#arrowBlue)"/>
+  <rect x="304" y="216" width="100" height="42" rx="9" fill="#E8F3FF" stroke="#BFDBFE"/>
+  <text x="354" y="234" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0066CC">USB-A → C</text>
+  <text x="354" y="250" text-anchor="middle" font-size="10.5" fill="#0066CC">短款数据线</text>
+  <text x="354" y="290" text-anchor="middle" font-size="11" fill="#6E6E73">供电 + 模拟 U 盘</text>
+  <text x="354" y="306" text-anchor="middle" font-size="10.5" fill="#C97300">须支持数据传输</text>
+
+  <!-- Node 2: ZTE F50 -->
+  <g transform="translate(418, 166)">
+    <rect width="276" height="222" rx="18" fill="url(#f50Grad)" filter="url(#cardShadow)"/>
+    <!-- Top Status Pill -->
+    <rect x="18" y="18" width="92" height="22" rx="11" fill="rgba(52,199,89,0.2)"/>
+    <circle cx="31" cy="29" r="4" fill="#34C759"/>
+    <text x="41" y="33" font-size="11" font-weight="600" fill="#6EE7B7">F50 车载网关</text>
+    <text x="256" y="33" text-anchor="end" font-size="11" fill="#9CA3AF">ARM64 · 4.7MB</text>
+
+    <text x="18" y="64" font-size="18" font-weight="700" fill="#FFFFFF">中兴 F50（哨影网关）</text>
+    <text x="18" y="83" font-size="11.2" fill="#9CA3AF">OpenWrt / Linux · sentry-gateway · Tailscale</text>
+
+    <!-- 3 Physical Slots inside F50 -->
+    <rect x="18" y="100" width="76" height="64" rx="10" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.14)"/>
+    <text x="56" y="122" text-anchor="middle" font-size="11" font-weight="700" fill="#60A5FA">Type-C 口</text>
+    <text x="56" y="140" text-anchor="middle" font-size="10.5" fill="#D1D5DB">接手套箱</text>
+    <text x="56" y="155" text-anchor="middle" font-size="10" fill="#9CA3AF">供电 + Gadget</text>
+
+    <rect x="100" y="100" width="76" height="64" rx="10" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.14)"/>
+    <text x="138" y="122" text-anchor="middle" font-size="11" font-weight="700" fill="#FBBF24">TF 卡槽</text>
+    <text x="138" y="140" text-anchor="middle" font-size="10.5" fill="#D1D5DB">256G/512G</text>
+    <text x="138" y="155" text-anchor="middle" font-size="10" fill="#9CA3AF">高耐久录像卡</text>
+
+    <rect x="182" y="100" width="76" height="64" rx="10" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.14)"/>
+    <text x="220" y="122" text-anchor="middle" font-size="11" font-weight="700" fill="#34D399">SIM 卡槽</text>
+    <text x="220" y="140" text-anchor="middle" font-size="10.5" fill="#D1D5DB">4G/5G 流量卡</text>
+    <text x="220" y="155" text-anchor="middle" font-size="10" fill="#9CA3AF">车内远程上网</text>
+
+    <!-- Bottom bar -->
+    <rect x="18" y="176" width="240" height="30" rx="8" fill="rgba(10,132,255,0.18)"/>
+    <text x="138" y="195" text-anchor="middle" font-size="11" font-weight="500" fill="#93C5FD">只读扫描 · SEI 遥测解析 · 管理后台 :8080</text>
+  </g>
+
+  <!-- Wireless link: Tailscale / LAN -->
+  <line x1="700" y1="268" x2="824" y2="268" stroke="#248A3D" stroke-width="3" stroke-dasharray="7 5" marker-start="url(#arrowGreen)" marker-end="url(#arrowGreen)"/>
+  <rect x="708" y="212" width="108" height="46" rx="9" fill="#EAF7EE" stroke="#BBF7D0"/>
+  <text x="762" y="232" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1E7A34">Tailscale 私网</text>
+  <text x="762" y="248" text-anchor="middle" font-size="10.5" fill="#248A3D">或 F50 Wi-Fi 局域网</text>
+  <text x="762" y="290" text-anchor="middle" font-size="11" fill="#6E6E73">端到端加密直连</text>
+  <text x="762" y="306" text-anchor="middle" font-size="10.5" fill="#6E6E73">视频不经云端</text>
+
+  <!-- Node 3: iPhone App -->
+  <g transform="translate(830, 170)">
+    <rect width="230" height="214" rx="16" fill="#F9FAFB" stroke="#D1D5DB" stroke-width="1.2"/>
+    <!-- Phone Icon -->
+    <rect x="18" y="18" width="42" height="42" rx="11" fill="url(#blueGrad)"/>
+    <rect x="31" y="25" width="16" height="28" rx="3.5" fill="none" stroke="#FFFFFF" stroke-width="1.8"/>
+    <line x1="36.5" y1="49" x2="41.5" y2="49" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/>
+
+    <text x="72" y="36" font-size="15.5" font-weight="700" fill="#1D1D1F">iPhone「哨影」</text>
+    <text x="72" y="54" font-size="12" fill="#6E6E73">原生 App + 手机浏览器</text>
+
+    <rect x="18" y="76" width="194" height="44" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="30" y="96" font-size="12.5" font-weight="600" fill="#1D1D1F">远程看哨兵 &amp; 多路同看</text>
+    <text x="30" y="112" font-size="11" fill="#6E6E73">4/6 路摄像头 · 车速/档位 HUD</text>
+
+    <text x="18" y="144" font-size="12" fill="#4B5563">• 车内连 F50 Wi-Fi 局域网直扫</text>
+    <text x="18" y="164" font-size="12" fill="#4B5563">• 离车后通过 Tailscale 远程看</text>
+    <text x="18" y="184" font-size="12" fill="#4B5563">• 后台支持 GitHub 一键在线升级</text>
+  </g>
+
+  <!-- ==================== SECTION 2: BACKUP WIRING & POWER TIPS ==================== -->
+  <rect x="36" y="436" width="1048" height="170" rx="18" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.2" filter="url(#cardShadow)"/>
+
+  <!-- Left Half: Backup Mode -->
+  <rect x="54" y="454" width="144" height="26" rx="13" fill="#FFF4E5"/>
+  <text x="126" y="471" text-anchor="middle" font-size="12.5" font-weight="600" fill="#B56500">备用接法 · 无 Gadget</text>
+  <text x="210" y="472" font-size="14.5" font-weight="600" fill="#1D1D1F">若固件不支持模拟 U 盘（官方固件 / 闸门检测未通过）</text>
+
+  <g transform="translate(54, 494)">
+    <rect width="150" height="86" rx="12" fill="#F9FAFB" stroke="#E5E7EB"/>
+    <text x="75" y="28" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1D1D1F">车载 5V 供电口</text>
+    <text x="75" y="48" text-anchor="middle" font-size="11" fill="#6E6E73">中控台 / 扶手箱 Type-C</text>
+    <text x="75" y="68" text-anchor="middle" font-size="11" fill="#6E6E73">给 F50 与 Hub 供电</text>
+
+    <line x1="154" y1="43" x2="188" y2="43" stroke="#C97300" stroke-width="2.4" marker-end="url(#arrowAmber)"/>
+
+    <rect x="192" width="154" height="86" rx="12" fill="#F9FAFB" stroke="#E5E7EB"/>
+    <text x="269" y="28" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1D1D1F">带供电 OTG Hub</text>
+    <text x="269" y="48" text-anchor="middle" font-size="11" fill="#6E6E73">F50（external_usb 模式）</text>
+    <text x="269" y="68" text-anchor="middle" font-size="11" fill="#6E6E73">只读挂载外置 U 盘/SSD</text>
+
+    <line x1="350" y1="43" x2="384" y2="43" stroke="#C97300" stroke-width="2.4" marker-end="url(#arrowAmber)"/>
+
+    <rect x="388" width="174" height="86" rx="12" fill="#FFFBEB" stroke="#FDE68A"/>
+    <text x="475" y="28" text-anchor="middle" font-size="12.5" font-weight="600" fill="#92400E">安全提醒（重要）</text>
+    <text x="475" y="48" text-anchor="middle" font-size="11" fill="#92400E">严禁一分二线同时连车机</text>
+    <text x="475" y="68" text-anchor="middle" font-size="11" fill="#92400E">避免破坏 exFAT 录像分区</text>
+  </g>
+
+  <!-- Vertical Divider -->
+  <line x1="646" y1="456" x2="646" y2="584" stroke="#E5E7EB" stroke-width="1.2"/>
+
+  <!-- Right Half: Practical Hardware Tips -->
+  <text x="666" y="474" font-size="14.5" font-weight="700" fill="#1D1D1F">装车实用建议（避坑清单）</text>
+  <text x="666" y="502" font-size="12" fill="#4B5563">1. <tspan font-weight="600" fill="#1D1D1F">数据线</tspan>：必须用支持传输的 USB-A 转 C（15~30cm 弯头短线）。</text>
+  <text x="666" y="526" font-size="12" fill="#4B5563">2. <tspan font-weight="600" fill="#1D1D1F">存储卡</tspan>：选监控级高耐久 TF 卡（三星 PRO / 闪迪高耐久）。</text>
+  <text x="666" y="550" font-size="12" fill="#4B5563">3. <tspan font-weight="600" fill="#1D1D1F">供电散热</tspan>：手套箱发烫或掉电时锁 4G 降功耗，贴简易散热片。</text>
+  <text x="666" y="574" font-size="12" fill="#4B5563">4. <tspan font-weight="600" fill="#1D1D1F">首次改密</tspan>：后台默认 <tspan font-family="ui-monospace, Menlo, monospace" fill="#1D1D1F">admin / tesla123</tspan>，首次登录强制改密。</text>
+</svg>
