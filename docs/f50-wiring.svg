@@ -30,8 +30,8 @@
   <rect width="1120" height="640" rx="22" fill="url(#bgGrad)"/>
 
   <!-- Header -->
-  <text x="44" y="54" font-size="24" font-weight="700" fill="#1D1D1F">哨影（Tesla Sentry）· 中兴 F50 车载接线与联网拓扑图</text>
-  <text x="44" y="80" font-size="13.5" fill="#6E6E73">全私网直连，无云端中转 · 首选单线直插手套箱 USB-A（模拟 Tesla U 盘），不支持 USB Gadget 时可切备用方案</text>
+  <text x="44" y="54" font-size="24" font-weight="700" fill="#1D1D1F">哨影（Tesla Sentry）· 车载网关接线与联网拓扑图</text>
+  <text x="44" y="80" font-size="13.5" fill="#6E6E73">以中兴 F50 为例，同样适用树莓派 / 香橙派 / OpenWrt 便携路由等 Linux 设备 · 全私网直连，无云端中转</text>
 
   <!-- ==================== SECTION 1: RECOMMENDED SINGLE-CABLE WIRING ==================== -->
   <rect x="36" y="102" width="1048" height="316" rx="18" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.2" filter="url(#cardShadow)"/>
