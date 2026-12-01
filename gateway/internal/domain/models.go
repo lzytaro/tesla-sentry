@@ -211,11 +211,12 @@ type LiveSessionRequest struct {
 
 // LiveStreamTrack describes one camera stream inside a LiveSession.
 type LiveStreamTrack struct {
-	CameraID  string `json:"camera_id"`
-	Label     string `json:"label"`
-	StreamURL string `json:"stream_url"`
-	ClipID    string `json:"clip_id,omitempty"`
-	Available bool   `json:"available"`
+	CameraID   string     `json:"camera_id"`
+	Label      string     `json:"label"`
+	StreamURL  string     `json:"stream_url"`
+	ClipID     string     `json:"clip_id,omitempty"`
+	RecordedAt *time.Time `json:"recorded_at,omitempty"`
+	Available  bool       `json:"available"`
 }
 
 // LiveSession represents an active live/rolling preview session.

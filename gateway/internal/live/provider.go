@@ -140,6 +140,8 @@ func (p *Provider) StartSession(ctx context.Context, req domain.LiveSessionReque
 		} else if clip, ok := latest[cam.ID]; ok {
 			track.StreamURL = fmt.Sprintf("/api/v1/live/rolling/%s", cam.ID)
 			track.ClipID = clip.ID
+			t := clip.StartAt
+			track.RecordedAt = &t
 			track.Available = true
 			if latestTel == nil && clip.Telemetry != nil && clip.Telemetry.FieldCount() > 0 {
 				latestTel = clip.Telemetry

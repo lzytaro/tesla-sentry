@@ -1090,9 +1090,10 @@
               <span class="s" id="ovEventsSub">-- 个事件</span>
             </div>
             <div class="summary-tile">
-              <span class="k">可用空间</span>
+              <span class="k">存储空间</span>
               <span class="v" id="ovFree">--</span>
               <div class="track"><div class="fill" id="ovSpaceFill" style="width:0%"></div></div>
+              <span class="s" id="ovSpaceSub">已用 -- / 共 --</span>
             </div>
             <div class="summary-tile">
               <span class="k">摄像头路数</span>
@@ -1812,10 +1813,14 @@
       document.getElementById('ovUsbSub').textContent = ok ? '只读安全扫描' : (storage.last_error || '请检查 USB');
       document.getElementById('ovClips').textContent = (storage.indexed_clips || 0).toLocaleString();
       document.getElementById('ovEventsSub').textContent = `${storage.indexed_events || 0} 组事件`;
-      document.getElementById('ovFree').textContent = storage.total_bytes ? formatBytes(storage.free_bytes) : '--';
+      document.getElementById('ovFree').textContent = storage.total_bytes ? `可用 ${formatBytes(storage.free_bytes)}` : '--';
+      const usedPct = Math.min(100, Math.round(storage.used_percent || 0));
       const fill = document.getElementById('ovSpaceFill');
-      fill.style.width = `${Math.min(100, Math.round(storage.used_percent || 0))}%`;
+      fill.style.width = `${usedPct}%`;
       fill.style.background = storage.space_warning ? 'var(--orange)' : 'var(--blue)';
+      document.getElementById('ovSpaceSub').textContent = storage.total_bytes
+        ? `已用 ${formatBytes(storage.used_bytes)} / 共 ${formatBytes(storage.total_bytes)}（${usedPct}%）`
+        : '等待挂载存储';
 
       const cams = storage.cameras || [];
       document.getElementById('ovCamCount').textContent = cams.length ? `${cams.length} 路` : '0 路';
