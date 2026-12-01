@@ -45,6 +45,13 @@ if [ -f /etc/tesla-sentry/config.json ] && grep -q '"/var/lib/tesla-sentry"' /et
   sed -i 's|"/var/lib/tesla-sentry"|"/etc/tesla-sentry/data"|g' /etc/tesla-sentry/config.json
 fi
 
+# Disable legacy external tesla-usb-gadget helper if present (now built directly into sentry-gateway)
+if [ -x /etc/init.d/tesla-usb-gadget ]; then
+  /etc/init.d/tesla-usb-gadget stop 2>/dev/null || true
+  /etc/init.d/tesla-usb-gadget disable 2>/dev/null || true
+  rm -f /etc/init.d/tesla-usb-gadget /usr/bin/tesla-cam-sync.sh
+fi
+
 /etc/init.d/tesla-sentry stop 2>/dev/null || true
 if [ -f "$BIN_PATH" ]; then
   cp "$BIN_PATH" "$BACKUP_PATH"

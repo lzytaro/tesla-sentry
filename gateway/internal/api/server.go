@@ -43,6 +43,7 @@ type Server struct {
 	updater *updater.Service
 	notify  *notify.Service
 	tf      *storage.TFManager
+	gadget  *storage.GadgetManager
 	webFS   fs.FS
 }
 
@@ -54,6 +55,11 @@ func (s *Server) SetNotifyService(n *notify.Service) {
 // SetTFManager attaches a custom TF card manager (useful for unit tests).
 func (s *Server) SetTFManager(m *storage.TFManager) {
 	s.tf = m
+}
+
+// SetGadgetManager attaches a custom USB Gadget manager.
+func (s *Server) SetGadgetManager(g *storage.GadgetManager) {
+	s.gadget = g
 }
 
 // NewServer constructs an HTTP API server.
@@ -68,6 +74,12 @@ func NewServer(
 	updaterSvc *updater.Service,
 	webFS fs.FS,
 ) *Server {
+	logFn := func(ctx context.Context, level, cat, msg string) {
+		if store != nil {
+			_ = store.AddDiagnostic(ctx, level, cat, msg)
+		}
+	}
+	tfMgr := storage.NewTFManager(cfg.StorageRoot, cfg.DataDir, logFn)
 	return &Server{
 		cfg:     cfg,
 		source:  source,
@@ -77,12 +89,9 @@ func NewServer(
 		ts:      tsSvc,
 		live:    liveProv,
 		updater: updaterSvc,
-		tf: storage.NewTFManager(cfg.StorageRoot, cfg.DataDir, func(ctx context.Context, level, cat, msg string) {
-			if store != nil {
-				_ = store.AddDiagnostic(ctx, level, cat, msg)
-			}
-		}),
-		webFS: webFS,
+		tf:      tfMgr,
+		gadget:  storage.NewGadgetManager(tfMgr, cfg.StorageRoot, logFn),
+		webFS:   webFS,
 	}
 }
 
@@ -145,6 +154,10 @@ func (s *Server) buildMux(isAdminListener bool) http.Handler {
 		mux.Handle("GET /api/v1/storage/tf", adminOnly(s.handleTFInventory))
 		mux.Handle("POST /api/v1/storage/tf/mount", adminOnly(s.handleTFMount))
 		mux.Handle("POST /api/v1/storage/tf/format", adminOnly(s.handleTFFormat))
+		mux.Handle("GET /api/v1/storage/gadget", adminOnly(s.handleGadgetStatus))
+		mux.Handle("POST /api/v1/storage/gadget/attach", adminOnly(s.handleGadgetAttach))
+		mux.Handle("POST /api/v1/storage/gadget/detach", adminOnly(s.handleGadgetDetach))
+		mux.Handle("POST /api/v1/storage/gadget/sync", adminOnly(s.handleGadgetSync))
 		mux.Handle("GET /api/v1/diagnostics", adminOnly(s.handleDiagnostics))
 		mux.Handle("GET /api/v1/system/version", adminOnly(s.handleSystemVersion))
 		mux.Handle("GET /api/v1/system/update/check", adminOnly(s.handleUpdateCheck))
@@ -466,15 +479,106 @@ func (s *Server) handleTFFormat(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
 	defer cancel()
 
+	// Cleanly detach USB Gadget before formatting so Tesla releases its SCSI lock.
+	reattachGadget := false
+	if s.gadget != nil && s.cfg.StorageMode == "usb_gadget" {
+		gst := s.gadget.Status(ctx)
+		if gst.Active {
+			_, _ = s.gadget.Detach(ctx, false)
+			reattachGadget = true
+		} else if gst.Supported {
+			reattachGadget = true
+		}
+	}
+
 	res, err := s.tf.Format(ctx, req)
 	if err != nil {
+		if reattachGadget && s.gadget != nil {
+			_, _ = s.gadget.Attach(ctx, req.Device)
+		}
 		writeError(w, http.StatusBadRequest, "tf_format_failed", err.Error())
 		return
+	}
+	if reattachGadget && s.gadget != nil {
+		if _, err := s.gadget.Attach(ctx, res.Device); err == nil {
+			res.Steps = append(res.Steps, "已自动通过 USB 模拟 U 盘重新暴露给特斯拉车机")
+			_, _ = s.gadget.SyncSnapshotOnce(ctx)
+		}
 	}
 	if s.store != nil {
 		_ = s.store.Rebuild(ctx)
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGadgetStatus(w http.ResponseWriter, r *http.Request) {
+	if s.gadget == nil {
+		writeJSON(w, http.StatusOK, storage.GadgetStatus{Supported: false})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.gadget.Status(r.Context()))
+}
+
+func (s *Server) handleGadgetAttach(w http.ResponseWriter, r *http.Request) {
+	if s.gadget == nil {
+		writeError(w, http.StatusServiceUnavailable, "gadget_unavailable", "USB Gadget 服务未初始化")
+		return
+	}
+	var req struct {
+		Device string `json:"device"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	st, err := s.gadget.Attach(ctx, req.Device)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "gadget_attach_failed", err.Error())
+		return
+	}
+	_, _ = s.gadget.SyncSnapshotOnce(ctx)
+	if s.store != nil {
+		_ = s.store.IncrementalScan(ctx)
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleGadgetDetach(w http.ResponseWriter, r *http.Request) {
+	if s.gadget == nil {
+		writeError(w, http.StatusServiceUnavailable, "gadget_unavailable", "USB Gadget 服务未初始化")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	st, err := s.gadget.Detach(ctx, true)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "gadget_detach_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleGadgetSync(w http.ResponseWriter, r *http.Request) {
+	if s.gadget == nil {
+		writeError(w, http.StatusServiceUnavailable, "gadget_unavailable", "USB Gadget 服务未初始化")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	res, err := s.gadget.SyncSnapshotOnce(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "gadget_sync_failed", err.Error())
+		return
+	}
+	if s.store != nil {
+		_ = s.store.IncrementalScan(ctx)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"copied_files":     res.CopiedFiles,
+		"cache_used_bytes": res.CacheUsedBytes,
+		"gadget":           s.gadget.Status(ctx),
+	})
 }
 
 func (s *Server) handleTailscaleStatus(w http.ResponseWriter, r *http.Request) {

@@ -100,11 +100,42 @@ func main() {
 	}
 	srv := api.NewServer(cfg, src, store, authSvc, pairSvc, tsSvc, liveProv, updaterSvc, webassets.FS())
 	srv.SetNotifyService(notifySvc)
+	tfMgr := storage.NewTFManager(cfg.StorageRoot, cfg.DataDir, logFn)
+	gadgetMgr := storage.NewGadgetManager(tfMgr, cfg.StorageRoot, logFn)
+	srv.SetTFManager(tfMgr)
+	srv.SetGadgetManager(gadgetMgr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	_ = store.AddDiagnostic(ctx, "info", "system", "Tesla Sentry Gateway 服务已启动（v"+api.AppVersion+"）")
+	if cfg.StorageMode == "usb_gadget" {
+		if attached, gErr := gadgetMgr.EnsureAttachedAuto(ctx); gErr != nil {
+			log.Printf("usb gadget auto-attach warning: %v", gErr)
+		} else if attached {
+			if _, sErr := gadgetMgr.SyncSnapshotOnce(ctx); sErr != nil {
+				log.Printf("initial usb snapshot sync warning: %v", sErr)
+			}
+		}
+		go func() {
+			ticker := time.NewTicker(35 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					attached, _ := gadgetMgr.EnsureAttachedAuto(ctx)
+					if !attached {
+						continue
+					}
+					if res, err := gadgetMgr.SyncSnapshotOnce(ctx); err == nil && res.CopiedFiles > 0 {
+						_ = store.IncrementalScan(ctx)
+					}
+				}
+			}
+		}()
+	}
 	if err := store.IncrementalScan(ctx); err != nil {
 		log.Printf("initial scan warning: %v", err)
 	} else if evs, evErr := store.ListEvents(ctx, index.ClipQuery{EventType: domain.EventTypeSentry, Limit: 200}); evErr == nil {

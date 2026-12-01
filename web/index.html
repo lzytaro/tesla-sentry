@@ -1164,6 +1164,30 @@
             <button type="button" class="btn-secondary btn-full" id="rebuildBtn">重建视频索引（只读）</button>
           </div>
 
+          <div class="section-kicker">车机 USB 模拟 U 盘（自动同步）</div>
+          <div class="group">
+            <div class="row">
+              <span class="label">模拟状态<span class="sub" id="gadgetMsg">自动将 TF 卡暴露给特斯拉车机并定时只读同步录像</span></span>
+              <span class="val" id="gadgetState">--</span>
+            </div>
+            <div class="row">
+              <span class="label">映射 TF 卡</span>
+              <span class="val muted" id="gadgetDev">--</span>
+            </div>
+            <div class="row">
+              <span class="label">本机录像缓存</span>
+              <span class="val muted" id="gadgetCache">--</span>
+            </div>
+            <div class="row">
+              <span class="label">最近同步</span>
+              <span class="val muted" id="gadgetSync">--</span>
+            </div>
+          </div>
+          <div class="action-stack two-col">
+            <button type="button" class="btn-secondary btn-full" id="gadgetToggleBtn">开启车机模拟</button>
+            <button type="button" class="btn-primary btn-full" id="gadgetSyncBtn">立即同步车机录像</button>
+          </div>
+
           <div class="section-kicker" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
             <span>TF 卡 / 外置存储管理</span>
             <button type="button" class="link-btn" id="refreshTfBtn">刷新检测</button>
@@ -1626,6 +1650,7 @@
     live: null,
     push: null,
     tf: null,
+    gadget: null,
     tfFormatTarget: null,
     ver: null,
     uploadFile: null,
@@ -1863,6 +1888,7 @@
     renderLogs();
 
     const pairedHost = document.getElementById('pairedList');
+    renderGadgetSection();
     renderTFSection();
     if (!devices.length) {
       pairedHost.innerHTML = `<div class="row"><span class="label">暂无已绑定手机<span class="sub">在上方生成配对码后使用 iOS App 绑定</span></span><span class="val muted">0 台</span></div>`;
@@ -1887,6 +1913,47 @@
 
   function escHTML(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function renderGadgetSection() {
+    const g = state.gadget;
+    const stateEl = document.getElementById('gadgetState');
+    const msgEl = document.getElementById('gadgetMsg');
+    const devEl = document.getElementById('gadgetDev');
+    const cacheEl = document.getElementById('gadgetCache');
+    const syncEl = document.getElementById('gadgetSync');
+    const toggleBtn = document.getElementById('gadgetToggleBtn');
+    const syncBtn = document.getElementById('gadgetSyncBtn');
+    if (!g) return;
+
+    if (!g.supported) {
+      stateEl.innerHTML = `<span class="dot warn"></span>不可用`;
+      toggleBtn.disabled = true;
+      syncBtn.disabled = true;
+    } else if (g.active) {
+      const spd = g.udc_speed ? ` (${escHTML(g.udc_speed)})` : '';
+      stateEl.innerHTML = `<span class="dot"></span>运行中${spd}`;
+      toggleBtn.disabled = false;
+      toggleBtn.textContent = '暂停车机模拟';
+      syncBtn.disabled = false;
+    } else {
+      stateEl.innerHTML = `<span class="dot warn"></span>未开启`;
+      toggleBtn.disabled = false;
+      toggleBtn.textContent = '开启车机模拟';
+      syncBtn.disabled = true;
+    }
+    msgEl.textContent = g.message || '自动将 TF 卡暴露给特斯拉车机并定时只读同步录像';
+    devEl.textContent = g.backing_device || '--';
+    cacheEl.textContent = g.cache_limit_bytes
+      ? `${formatBytes(g.cache_used_bytes || 0)} / ${formatBytes(g.cache_limit_bytes)}`
+      : formatBytes(g.cache_used_bytes || 0);
+    if (g.last_sync_error) {
+      syncEl.innerHTML = `<span style="color:var(--red)">${escHTML(g.last_sync_error)}</span>`;
+    } else if (g.last_sync_at) {
+      syncEl.textContent = `${formatTime(g.last_sync_at)} · 新增 ${g.last_sync_copied || 0} 个`;
+    } else {
+      syncEl.textContent = '等待首次同步';
+    }
   }
 
   function renderTFSection() {
@@ -1971,7 +2038,7 @@
 
   async function loadAll() {
     try {
-      const [device, storage, ts, live, diag, paired, ver, push, tf] = await Promise.all([
+      const [device, storage, ts, live, diag, paired, ver, push, tf, gadget] = await Promise.all([
         api('/api/v1/device'),
         api('/api/v1/storage'),
         api('/api/v1/tailscale/status'),
@@ -1980,7 +2047,8 @@
         api('/api/v1/pair/devices'),
         api('/api/v1/system/version'),
         api('/api/v1/admin/push/status').catch(() => null),
-        api('/api/v1/storage/tf').catch(() => null)
+        api('/api/v1/storage/tf').catch(() => null),
+        api('/api/v1/storage/gadget').catch(() => null)
       ]);
       state.device = device;
       state.storage = storage;
@@ -1988,6 +2056,7 @@
       state.live = live;
       state.push = push;
       state.tf = tf;
+      state.gadget = gadget;
       state.logs = diag.logs || [];
       state.devices = paired.devices || [];
 
@@ -2296,6 +2365,47 @@
   document.getElementById('rebuildBtn').addEventListener('click', async () => {
     try { await api('/api/v1/storage/scan?rebuild=1', { method: 'POST' }); toast('索引重建完成'); await loadAll(); }
     catch (e) { toast(e.message); }
+  });
+  document.getElementById('gadgetToggleBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('gadgetToggleBtn');
+    const isActive = !!(state.gadget && state.gadget.active);
+    btn.disabled = true;
+    try {
+      if (isActive) {
+        if (!window.confirm('暂停车机 USB 模拟后，特斯拉车机将暂时停止写入录像，确认暂停？')) {
+          btn.disabled = false;
+          return;
+        }
+        await api('/api/v1/storage/gadget/detach', { method: 'POST' });
+        toast('已暂停车机 USB 模拟');
+      } else {
+        await api('/api/v1/storage/gadget/attach', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        toast('已将 TF 卡暴露给特斯拉车机');
+      }
+      await loadAll();
+    } catch (e) {
+      toast('操作失败：' + e.message);
+      btn.disabled = false;
+    }
+  });
+  document.getElementById('gadgetSyncBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('gadgetSyncBtn');
+    btn.disabled = true;
+    btn.textContent = '同步中...';
+    try {
+      const res = await api('/api/v1/storage/gadget/sync', { method: 'POST' });
+      toast(`同步完成：新增 ${res.copied_files || 0} 个文件`);
+      await loadAll();
+    } catch (e) {
+      toast('同步失败：' + e.message);
+    } finally {
+      btn.textContent = '立即同步车机录像';
+      btn.disabled = !(state.gadget && state.gadget.active);
+    }
   });
   document.getElementById('refreshTfBtn').addEventListener('click', async () => {
     try {
