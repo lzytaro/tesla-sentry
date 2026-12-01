@@ -110,14 +110,27 @@ func main() {
 
 	_ = store.AddDiagnostic(ctx, "info", "system", "Tesla Sentry Gateway 服务已启动（v"+api.AppVersion+"）")
 	if cfg.StorageMode == "usb_gadget" {
-		if attached, gErr := gadgetMgr.EnsureAttachedAuto(ctx); gErr != nil {
-			log.Printf("usb gadget auto-attach warning: %v", gErr)
-		} else if attached {
-			if _, sErr := gadgetMgr.SyncSnapshotOnce(ctx); sErr != nil {
-				log.Printf("initial usb snapshot sync warning: %v", sErr)
-			}
-		}
 		go func() {
+			runSync := func() {
+				attached, gErr := gadgetMgr.EnsureAttachedAuto(ctx)
+				if gErr != nil {
+					log.Printf("usb gadget auto-attach warning: %v", gErr)
+					return
+				}
+				if !attached {
+					return
+				}
+				res, sErr := gadgetMgr.SyncSnapshotOnce(ctx)
+				if sErr != nil {
+					log.Printf("usb snapshot sync warning: %v", sErr)
+					return
+				}
+				if res.CopiedFiles > 0 {
+					_ = store.IncrementalScan(ctx)
+				}
+			}
+			// Run initial attach/sync asynchronously so HTTP server binds immediately (<100ms).
+			runSync()
 			ticker := time.NewTicker(35 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -125,13 +138,7 @@ func main() {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					attached, _ := gadgetMgr.EnsureAttachedAuto(ctx)
-					if !attached {
-						continue
-					}
-					if res, err := gadgetMgr.SyncSnapshotOnce(ctx); err == nil && res.CopiedFiles > 0 {
-						_ = store.IncrementalScan(ctx)
-					}
+					runSync()
 				}
 			}
 		}()

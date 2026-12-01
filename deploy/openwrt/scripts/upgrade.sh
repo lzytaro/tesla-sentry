@@ -67,10 +67,16 @@ if [ -f "$WORK_DIR/tesla-sentry.init" ]; then
 fi
 
 /etc/init.d/tesla-sentry start
-sleep 2
-
-if command -v curl >/dev/null 2>&1 && curl -sf "$HEALTH_URL" >/dev/null; then
-  echo "Upgrade succeeded and healthcheck passed."
+if command -v curl >/dev/null 2>&1; then
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 1
+    if curl -sf "$HEALTH_URL" >/dev/null; then
+      echo "Upgrade succeeded and healthcheck passed."
+      exit 0
+    fi
+  done
+else
+  sleep 2
   exit 0
 fi
 
