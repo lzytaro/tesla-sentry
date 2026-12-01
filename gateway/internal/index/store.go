@@ -41,9 +41,17 @@ type Store struct {
 	source    storage.StorageSource
 	seiParser *telemetry.Parser
 
-	mu         sync.RWMutex
-	db         *sql.DB
-	lastScanAt *time.Time
+	mu             sync.RWMutex
+	db             *sql.DB
+	lastScanAt     *time.Time
+	onScanComplete func(ctx context.Context)
+}
+
+// SetOnScanComplete registers a hook invoked after every successful IncrementalScan commit.
+func (s *Store) SetOnScanComplete(fn func(ctx context.Context)) {
+	s.mu.Lock()
+	s.onScanComplete = fn
+	s.mu.Unlock()
 }
 
 // Open initializes the SQLite database at dbPath, automatically recovering from corruption by recreating the DB.
@@ -233,7 +241,6 @@ func (s *Store) IncrementalScan(ctx context.Context) error {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	// Load existing path -> (size, mod_time) so unchanged clips skip SEI re-parsing.
 	existing := map[string]struct {
@@ -242,6 +249,7 @@ func (s *Store) IncrementalScan(ctx context.Context) error {
 	}{}
 	rows, err := s.db.QueryContext(ctx, `SELECT source_path, size, mod_time FROM clips;`)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	for rows.Next() {
@@ -258,6 +266,7 @@ func (s *Store) IncrementalScan(ctx context.Context) error {
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
@@ -289,6 +298,7 @@ ON CONFLICT(id) DO UPDATE SET
 	telemetry_json=excluded.telemetry_json;
 `)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	defer upsertStmt.Close()
@@ -342,6 +352,7 @@ ON CONFLICT(id) DO UPDATE SET
 			mf.City,
 			telJSON,
 		); err != nil {
+			s.mu.Unlock()
 			return err
 		}
 		addedOrUpdated++
@@ -351,12 +362,14 @@ ON CONFLICT(id) DO UPDATE SET
 	for oldPath := range existing {
 		if _, stillThere := seenPaths[oldPath]; !stillThere {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM clips WHERE source_path = ?;`, oldPath); err != nil {
+				s.mu.Unlock()
 				return err
 			}
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
@@ -365,6 +378,12 @@ ON CONFLICT(id) DO UPDATE SET
 
 	if addedOrUpdated > 0 {
 		s.addDiagnosticLocked(ctx, "info", "storage", fmt.Sprintf("增量扫描完成，更新 %d 个视频片段", addedOrUpdated))
+	}
+	cb := s.onScanComplete
+	s.mu.Unlock()
+
+	if cb != nil && addedOrUpdated > 0 {
+		cb(ctx)
 	}
 	return nil
 }

@@ -6,11 +6,12 @@
   "remote_port": 8080,
   "storage_root": "/mnt/teslacam-ro",
   "storage_mode": "usb_gadget",
-  "data_dir": "/var/lib/tesla-sentry",
+  "data_dir": "/etc/tesla-sentry/data",
   "scan_interval_sec": 30,
   "file_settle_sec": 8,
   "pair_ttl_sec": 600,
   "space_warn_pct": 85,
   "admin_default_user": "admin",
-  "allow_unauth_local": false
+  "push_relay_url": "",
+  "push_enabled": true
 }

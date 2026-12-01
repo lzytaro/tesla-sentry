@@ -22,6 +22,7 @@ import (
 	"github.com/lzytaro/tesla-sentry/gateway/internal/domain"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/index"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/live"
+	"github.com/lzytaro/tesla-sentry/gateway/internal/notify"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/pairing"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/storage"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/tailscale"
@@ -90,7 +91,12 @@ func main() {
 
 	liveProv := live.NewProvider(store, cfg.WebRTCStreamURL)
 	updaterSvc := updater.NewService(cfg.GitHubRepo, api.AppVersion, logFn)
+	notifySvc, err := notify.NewService(store.DB(), cfg.PushRelayURL, cfg.VehicleName, cfg.PushEnabled, logFn)
+	if err != nil {
+		log.Fatalf("init push notify: %v", err)
+	}
 	srv := api.NewServer(cfg, src, store, authSvc, pairSvc, tsSvc, liveProv, updaterSvc, webassets.FS())
+	srv.SetNotifyService(notifySvc)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -98,7 +104,14 @@ func main() {
 	_ = store.AddDiagnostic(ctx, "info", "system", "Tesla Sentry Gateway 服务已启动（v"+api.AppVersion+"）")
 	if err := store.IncrementalScan(ctx); err != nil {
 		log.Printf("initial scan warning: %v", err)
+	} else if evs, evErr := store.ListEvents(ctx, index.ClipQuery{EventType: domain.EventTypeSentry, Limit: 200}); evErr == nil {
+		notifySvc.SeedBaseline(ctx, evs)
 	}
+	store.SetOnScanComplete(func(scanCtx context.Context) {
+		if evs, evErr := store.ListEvents(scanCtx, index.ClipQuery{EventType: domain.EventTypeSentry, Limit: 50}); evErr == nil {
+			notifySvc.NotifyNewSentryEvents(scanCtx, evs)
+		}
+	})
 	api.StartBackgroundWorkers(ctx, cfg, store, tsSvc)
 
 	if discPort, dErr := discovery.StartUDPResponder(ctx, discovery.DefaultUDPPort, func() discovery.Announcement {

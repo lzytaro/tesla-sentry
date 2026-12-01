@@ -37,9 +37,9 @@
     color: var(--text);
     min-height: 100%;
   }
-  button, input { font: inherit; color: inherit; }
+  button, input, select { font: inherit; color: inherit; }
   button { cursor: pointer; }
-  button:focus-visible, input:focus-visible {
+  button:focus-visible, input:focus-visible, select:focus-visible {
     outline: 2.5px solid rgba(0, 122, 255, 0.42);
     outline-offset: 2px;
   }
@@ -120,7 +120,7 @@
     margin-bottom: 6px;
     padding-left: 2px;
   }
-  .field input {
+  .field input, .field select {
     width: 100%;
     min-height: 46px;
     padding: 10px 14px;
@@ -130,9 +130,30 @@
     font-size: 16px; /* Prevents iOS Safari auto-zoom */
     transition: border-color 0.15s ease, background 0.15s ease;
   }
-  .field input:focus {
+  .field input:focus, .field select:focus {
     background: #ffffff;
     border-color: var(--blue);
+  }
+  .tf-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .format-warn-box {
+    background: var(--red-soft);
+    color: #9f1b14;
+    border-radius: 12px;
+    padding: 12px 13px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .format-steps {
+    margin: 4px 0 0;
+    padding-left: 18px;
+    font-size: 12.5px;
+    color: var(--text-2);
+    line-height: 1.6;
   }
   .auth-err {
     display: none;
@@ -868,7 +889,53 @@
           </div>
           <div class="action-stack two-col">
             <button type="button" class="btn-primary btn-full" id="scanBtn">立即增量扫描</button>
-            <button type="button" class="btn-secondary btn-full" id="rebuildBtn">全量重建索引</button>
+            <button type="button" class="btn-secondary btn-full" id="rebuildBtn">重建视频索引（只读）</button>
+          </div>
+
+          <div class="section-kicker" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+            <span>TF 卡 / 外置存储管理</span>
+            <button type="button" class="link-btn" id="refreshTfBtn">刷新检测</button>
+          </div>
+          <div class="group" id="tfDiskList">
+            <div class="row"><span class="label">正在检测 TF 卡...</span><span class="val muted">--</span></div>
+          </div>
+
+          <div class="group" id="tfFormatCard" hidden>
+            <form class="inline-form" id="tfFormatForm">
+              <div class="format-warn-box">
+                <strong style="display:block;margin-bottom:4px;">高危操作：格式化 TF 卡</strong>
+                目标设备：<strong id="tfTargetDesc">--</strong><br/>
+                将清空该 TF 卡上的全部文件，重新建立单分区并初始化标准 <code>TeslaCam</code> 目录（系统盘受内核级保护，不会受影响）。
+              </div>
+              <div class="auth-err" id="tfFormatErr" role="alert"></div>
+              <div class="field">
+                <label for="tfFsType">文件系统</label>
+                <select id="tfFsType">
+                  <option value="vfat">FAT32（推荐，特斯拉兼容性最好）</option>
+                  <option value="exfat">exFAT（适合 64GB+ 大容量卡）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="tfLabel">卷标（1~11 位字母/数字）</label>
+                <input id="tfLabel" type="text" value="TESLADRIVE" maxlength="11" pattern="[A-Za-z0-9_-]{1,11}" required />
+              </div>
+              <div class="field">
+                <label for="tfConfirmInput">二次确认：请输入 <strong>FORMAT</strong></label>
+                <input id="tfConfirmInput" type="text" placeholder="输入 FORMAT 以确认清空并格式化" autocomplete="off" required />
+              </div>
+              <div class="action-stack two-col">
+                <button type="button" class="btn-secondary btn-full" id="tfCancelFormatBtn">取消</button>
+                <button type="submit" class="btn-danger btn-full" id="tfConfirmFormatBtn" style="min-height:44px;border-radius:12px;">确认格式化并初始化</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="log-card" id="tfResultCard" hidden>
+            <div class="log-head">
+              <span>最近格式化执行结果</span>
+              <button type="button" class="link-btn" id="tfCloseResultBtn">收起</button>
+            </div>
+            <ul class="format-steps" id="tfResultSteps"></ul>
           </div>
         </section>
 
@@ -939,6 +1006,34 @@
           </div>
 
           <div id="subtabSecurity" hidden style="display:flex;flex-direction:column;gap:14px;">
+            <div class="section-kicker">哨兵事件推送</div>
+            <div class="group">
+              <div class="row">
+                <span class="label">推送状态</span>
+                <span class="val" id="pushEnabledState">--</span>
+              </div>
+              <div class="row">
+                <span class="label">已订阅手机</span>
+                <span class="val" id="pushActiveCount">0 台</span>
+              </div>
+              <div class="row">
+                <span class="label">中继服务</span>
+                <span class="val muted" id="pushRelayUrl">由已配对 App 自动下发</span>
+              </div>
+              <div class="row">
+                <span class="label">最近推送</span>
+                <span class="val muted" id="pushLastAt">暂无记录</span>
+              </div>
+              <div class="row" id="pushLastErrRow" hidden>
+                <span class="label">最近错误</span>
+                <span class="val" style="color:var(--red);" id="pushLastErr">--</span>
+              </div>
+            </div>
+            <div class="action-stack two-col">
+              <button type="button" class="btn-secondary btn-full" id="togglePushBtn">暂停哨兵推送</button>
+              <button type="button" class="btn-primary btn-full" id="testPushBtn">发送测试通知</button>
+            </div>
+
             <div class="section-kicker">修改管理员密码</div>
             <div class="group">
               <form class="inline-form" id="settingsPwdForm">
@@ -1055,6 +1150,9 @@
     storage: null,
     tailscale: null,
     live: null,
+    push: null,
+    tf: null,
+    tfFormatTarget: null,
     logs: [],
     devices: [],
     currentPairCode: '',
@@ -1221,6 +1319,27 @@
           : (live.reason || '不可用');
     }
 
+    if (state.push) {
+      const p = state.push;
+      document.getElementById('pushEnabledState').innerHTML = p.enabled
+        ? `<span class="dot"></span>已开启`
+        : `<span class="dot warn"></span>已暂停`;
+      document.getElementById('pushActiveCount').textContent = `${p.active_count || 0} 台`;
+      const activeRelay = (p.subscriptions || []).find(s => s.enabled && s.relay_url)?.relay_url || p.default_relay_url || '';
+      document.getElementById('pushRelayUrl').textContent = activeRelay || '由已配对 App 自动下发';
+      document.getElementById('pushLastAt').textContent = p.last_push_at ? formatTime(p.last_push_at) : '暂无记录';
+      const errRow = document.getElementById('pushLastErrRow');
+      if (p.last_error) {
+        errRow.hidden = false;
+        document.getElementById('pushLastErr').textContent = p.last_error;
+      } else {
+        errRow.hidden = true;
+      }
+      const toggleBtn = document.getElementById('togglePushBtn');
+      toggleBtn.textContent = p.enabled ? '暂停哨兵推送' : '开启哨兵推送';
+      document.getElementById('testPushBtn').disabled = !(p.active_count > 0);
+    }
+
     const logHTML = (items) => items.length
       ? items.map(l => `<div class="log-item"><time>${formatTime(l.timestamp)}</time><span class="lvl-${l.level}">${l.message}</span></div>`).join('')
       : `<div class="sub">暂无诊断记录</div>`;
@@ -1228,6 +1347,7 @@
     document.getElementById('fullLogs').innerHTML = logHTML(logs);
 
     const pairedHost = document.getElementById('pairedList');
+    renderTFSection();
     if (!devices.length) {
       pairedHost.innerHTML = `<div class="row"><span class="label">暂无已绑定手机<span class="sub">在上方生成配对码后使用 iOS App 绑定</span></span><span class="val muted">0 台</span></div>`;
     } else {
@@ -1249,21 +1369,109 @@
     }
   }
 
+  function escHTML(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function renderTFSection() {
+    const host = document.getElementById('tfDiskList');
+    const tf = state.tf;
+    if (!tf) {
+      host.innerHTML = `<div class="row"><span class="label">暂未获取到 TF 卡信息</span><span class="val muted">--</span></div>`;
+      return;
+    }
+    const disks = tf.disks || [];
+    if (!disks.length) {
+      host.innerHTML = `<div class="row row-stack"><span class="label">未检测到外置 TF / USB 存储</span><span class="sub" style="margin:0;">${escHTML(tf.hint || '请确认 TF 卡已插入 F50 卡槽后点击右上角“刷新检测”')}</span></div>`;
+      return;
+    }
+    const availFS = tf.available_fs || [];
+    const canFormat = availFS.length > 0;
+    const rows = disks.map(d => {
+      const sizeStr = formatBytes(d.size_bytes);
+      const modelStr = d.model ? ` · ${escHTML(d.model)}` : '';
+      const mountDesc = d.mounted_at
+        ? `已挂载 ${escHTML(d.mounted_at)}${d.fs_type ? ` (${escHTML(d.fs_type.toUpperCase())})` : ''}${d.has_teslacam ? ' · 含 TeslaCam' : ' · 无 TeslaCam'}`
+        : `未挂载${d.target_partition && d.target_partition !== d.device ? ` · 分区 ${escHTML(d.target_partition)}` : ''}`;
+      return `
+        <div class="row">
+          <span class="label">${escHTML(d.kind)} (${escHTML(sizeStr)})<span class="sub">${escHTML(d.device)}${modelStr} · ${mountDesc}</span></span>
+          <div class="tf-actions">
+            <button type="button" class="btn-secondary btn-sm" data-tf-mount="${escHTML(d.device)}">只读挂载</button>
+            <button type="button" class="btn-danger btn-sm" data-tf-format="${escHTML(d.device)}" ${canFormat ? '' : 'disabled'}>格式化</button>
+          </div>
+        </div>
+      `;
+    });
+    if (tf.hint) {
+      rows.push(`<div class="row row-stack"><span class="sub" style="margin:0;color:#9a5700;">${escHTML(tf.hint)}</span></div>`);
+    }
+    host.innerHTML = rows.join('');
+
+    host.querySelectorAll('[data-tf-mount]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const dev = btn.dataset.tfMount;
+        btn.disabled = true;
+        btn.textContent = '挂载中...';
+        try {
+          const res = await api('/api/v1/storage/tf/mount', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ device: dev })
+          });
+          toast(res.message || '挂载成功');
+          await loadAll();
+        } catch (e) {
+          toast('挂载失败：' + e.message);
+          btn.disabled = false;
+          btn.textContent = '只读挂载';
+        }
+      });
+    });
+
+    host.querySelectorAll('[data-tf-format]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const dev = btn.dataset.tfFormat;
+        const disk = disks.find(x => x.device === dev);
+        if (!disk) return;
+        state.tfFormatTarget = disk;
+        document.getElementById('tfTargetDesc').textContent = `${disk.device}（${disk.kind} · ${formatBytes(disk.size_bytes)}${disk.model ? ' · ' + disk.model : ''}）`;
+        const fsSel = document.getElementById('tfFsType');
+        fsSel.innerHTML = '';
+        if (availFS.includes('vfat')) {
+          fsSel.insertAdjacentHTML('beforeend', '<option value="vfat">FAT32（推荐，特斯拉兼容性最好）</option>');
+        }
+        if (availFS.includes('exfat')) {
+          fsSel.insertAdjacentHTML('beforeend', '<option value="exfat">exFAT（适合 64GB+ 大容量卡）</option>');
+        }
+        document.getElementById('tfConfirmInput').value = '';
+        document.getElementById('tfFormatErr').classList.remove('show');
+        const card = document.getElementById('tfFormatCard');
+        card.hidden = false;
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    });
+  }
+
   async function loadAll() {
     try {
-      const [device, storage, ts, live, diag, paired, ver] = await Promise.all([
+      const [device, storage, ts, live, diag, paired, ver, push, tf] = await Promise.all([
         api('/api/v1/device'),
         api('/api/v1/storage'),
         api('/api/v1/tailscale/status'),
         api('/api/v1/live/capabilities'),
         api('/api/v1/diagnostics?limit=40'),
         api('/api/v1/pair/devices'),
-        api('/api/v1/system/version')
+        api('/api/v1/system/version'),
+        api('/api/v1/admin/push/status').catch(() => null),
+        api('/api/v1/storage/tf').catch(() => null)
       ]);
       state.device = device;
       state.storage = storage;
       state.tailscale = ts;
       state.live = live;
+      state.push = push;
+      state.tf = tf;
       state.logs = diag.logs || [];
       state.devices = paired.devices || [];
 
@@ -1546,6 +1754,67 @@
     try { await api('/api/v1/storage/scan?rebuild=1', { method: 'POST' }); toast('索引重建完成'); await loadAll(); }
     catch (e) { toast(e.message); }
   });
+  document.getElementById('refreshTfBtn').addEventListener('click', async () => {
+    try {
+      state.tf = await api('/api/v1/storage/tf');
+      renderTFSection();
+      toast('已刷新 TF 卡状态');
+    } catch (e) { toast(e.message); }
+  });
+  document.getElementById('tfCancelFormatBtn').addEventListener('click', () => {
+    state.tfFormatTarget = null;
+    document.getElementById('tfFormatCard').hidden = true;
+  });
+  document.getElementById('tfCloseResultBtn').addEventListener('click', () => {
+    document.getElementById('tfResultCard').hidden = true;
+  });
+  document.getElementById('tfFormatForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('tfFormatErr');
+    errEl.classList.remove('show');
+    if (!state.tfFormatTarget) {
+      errEl.textContent = '请先选择要格式化的 TF 卡';
+      errEl.classList.add('show');
+      return;
+    }
+    const confirmVal = document.getElementById('tfConfirmInput').value.trim();
+    if (confirmVal !== 'FORMAT') {
+      errEl.textContent = '请输入大写的 FORMAT 以确认格式化';
+      errEl.classList.add('show');
+      return;
+    }
+    const btn = document.getElementById('tfConfirmFormatBtn');
+    const cancelBtn = document.getElementById('tfCancelFormatBtn');
+    btn.disabled = true;
+    cancelBtn.disabled = true;
+    btn.textContent = '正在格式化并初始化...';
+    try {
+      const res = await api('/api/v1/storage/tf/format', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          device: state.tfFormatTarget.device,
+          fs_type: document.getElementById('tfFsType').value,
+          label: document.getElementById('tfLabel').value.trim() || 'TESLADRIVE',
+          confirm: confirmVal
+        })
+      });
+      document.getElementById('tfFormatCard').hidden = true;
+      state.tfFormatTarget = null;
+      const stepsEl = document.getElementById('tfResultSteps');
+      stepsEl.innerHTML = (res.steps || []).map(s => `<li>${escHTML(s)}</li>`).join('');
+      document.getElementById('tfResultCard').hidden = false;
+      toast('TF 卡格式化完成，已初始化 TeslaCam 目录');
+      await loadAll();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.add('show');
+    } finally {
+      btn.disabled = false;
+      cancelBtn.disabled = false;
+      btn.textContent = '确认格式化并初始化';
+    }
+  });
   document.getElementById('checkUpdateBtn').addEventListener('click', async () => {
     const btn = document.getElementById('checkUpdateBtn');
     const applyBtn = document.getElementById('applyUpdateBtn');
@@ -1603,6 +1872,36 @@
       renderApp();
       toast(st.auth_url ? '已获取认证链接，请点击下方按钮打开' : '已刷新 Tailscale 状态');
     } catch (e) { toast(e.message); }
+  });
+
+  document.getElementById('togglePushBtn').addEventListener('click', async () => {
+    const nextEnabled = !(state.push && state.push.enabled);
+    try {
+      const st = await api('/api/v1/admin/push/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled })
+      });
+      state.push = st;
+      renderApp();
+      toast(st.enabled ? '已开启哨兵事件推送' : '已暂停哨兵事件推送');
+    } catch (e) { toast(e.message); }
+  });
+
+  document.getElementById('testPushBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('testPushBtn');
+    btn.disabled = true;
+    btn.textContent = '发送中...';
+    try {
+      const res = await api('/api/v1/admin/push/test', { method: 'POST' });
+      toast(`已发送测试推送至 ${res.sent || 0} 台设备`);
+      await loadAll();
+    } catch (e) {
+      toast('发送失败：' + e.message);
+    } finally {
+      btn.textContent = '发送测试通知';
+      btn.disabled = !(state.push && state.push.active_count > 0);
+    }
   });
 
   setInterval(() => {

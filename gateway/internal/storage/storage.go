@@ -276,13 +276,18 @@ func (s *LocalDirSource) Stats(ctx context.Context) domain.StorageStatus {
 	if err != nil {
 		if _, statErr := os.Stat(s.rootPath); statErr != nil {
 			st.Connected = false
-			st.LastError = "未检测到 USB 存储挂载目录"
-			st.NextAction = "请检查车载 USB 连接线或重启 F50，也可在设置中切换为外置 U 盘读卡模式"
+			st.LastError = "未检测到 USB / TF 卡存储挂载目录"
+			st.NextAction = "请在「存储与视频 → TF 卡管理」中挂载或格式化 TF 卡，也可检查车载 USB 连接线"
+		} else if (s.mode == "usb_gadget" || s.mode == "external_usb") && runtime.GOOS == "linux" && !isPathMounted(s.rootPath) {
+			st.Connected = false
+			st.TeslaCamFound = false
+			st.LastError = "TF 卡 / USB 存储尚未挂载到 " + s.rootPath
+			st.NextAction = "请在「存储与视频 → TF 卡管理」中一键挂载 TF 卡，或格式化 TF 卡以初始化 TeslaCam 目录"
 		} else {
 			st.Connected = true
 			st.TeslaCamFound = false
-			st.LastError = "存储已连接，但未找到 TeslaCam 目录"
-			st.NextAction = "请确认车辆已在车机中格式化并启用行车记录仪，产生 TeslaCam 目录"
+			st.LastError = "存储已挂载，但未找到 TeslaCam 目录"
+			st.NextAction = "请在「存储与视频 → TF 卡管理」中格式化并初始化 TeslaCam 目录，或在特斯拉车机中格式化 USB 设备"
 		}
 		return st
 	}

@@ -10,7 +10,7 @@ CONFIG_FILE=/etc/tesla-sentry/config.json
 LOG_FILE=/var/log/tesla-sentry.log
 
 start_service() {
-  mkdir -p /etc/tesla-sentry /var/lib/tesla-sentry /var/log
+  mkdir -p /etc/tesla-sentry /etc/tesla-sentry/data /mnt/teslacam-ro /var/log
   procd_open_instance
   procd_set_param command "$PROG" -config "$CONFIG_FILE"
   # Auto-restart with bounded respawn (threshold 3600s, timeout 5s, max 5 retries)

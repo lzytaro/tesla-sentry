@@ -33,9 +33,16 @@ if [ ! -f "$WORK_DIR/sentry-gateway" ]; then
 fi
 
 # Preserve /etc/tesla-sentry/config.json if already configured
-mkdir -p /etc/tesla-sentry
+mkdir -p /etc/tesla-sentry /etc/tesla-sentry/data /mnt/teslacam-ro
 if [ ! -f /etc/tesla-sentry/config.json ] && [ -f "$WORK_DIR/config.example.json" ]; then
   cp "$WORK_DIR/config.example.json" /etc/tesla-sentry/config.json
+fi
+# Migrate volatile /var/lib/tesla-sentry (tmpfs on OpenWrt) to persistent /etc/tesla-sentry/data
+if [ -f /etc/tesla-sentry/config.json ] && grep -q '"/var/lib/tesla-sentry"' /etc/tesla-sentry/config.json; then
+  if [ -f /var/lib/tesla-sentry/sentry-index.db ] && [ ! -f /etc/tesla-sentry/data/sentry-index.db ]; then
+    cp /var/lib/tesla-sentry/sentry-index.db* /etc/tesla-sentry/data/ 2>/dev/null || true
+  fi
+  sed -i 's|"/var/lib/tesla-sentry"|"/etc/tesla-sentry/data"|g' /etc/tesla-sentry/config.json
 fi
 
 /etc/init.d/tesla-sentry stop 2>/dev/null || true

@@ -20,6 +20,7 @@ import (
 	"github.com/lzytaro/tesla-sentry/gateway/internal/domain"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/index"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/live"
+	"github.com/lzytaro/tesla-sentry/gateway/internal/notify"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/pairing"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/storage"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/tailscale"
@@ -40,7 +41,19 @@ type Server struct {
 	ts      *tailscale.Service
 	live    live.LiveProvider
 	updater *updater.Service
+	notify  *notify.Service
+	tf      *storage.TFManager
 	webFS   fs.FS
+}
+
+// SetNotifyService attaches the optional relay push notification service.
+func (s *Server) SetNotifyService(n *notify.Service) {
+	s.notify = n
+}
+
+// SetTFManager attaches a custom TF card manager (useful for unit tests).
+func (s *Server) SetTFManager(m *storage.TFManager) {
+	s.tf = m
 }
 
 // NewServer constructs an HTTP API server.
@@ -64,7 +77,12 @@ func NewServer(
 		ts:      tsSvc,
 		live:    liveProv,
 		updater: updaterSvc,
-		webFS:   webFS,
+		tf: storage.NewTFManager(cfg.StorageRoot, cfg.DataDir, func(ctx context.Context, level, cat, msg string) {
+			if store != nil {
+				_ = store.AddDiagnostic(ctx, level, cat, msg)
+			}
+		}),
+		webFS: webFS,
 	}
 }
 
@@ -102,6 +120,10 @@ func (s *Server) buildMux(isAdminListener bool) http.Handler {
 	mux.Handle("GET /api/v1/live/capabilities", protect(s.handleLiveCapabilities))
 	mux.Handle("POST /api/v1/live/session", protect(s.handleLiveSession))
 	mux.Handle("GET /api/v1/live/rolling/{camera}", protect(s.handleLiveRolling))
+	mux.Handle("POST /api/v1/push/register", protect(s.handlePushRegister))
+	mux.Handle("POST /api/v1/push/unregister", protect(s.handlePushUnregister))
+	mux.Handle("GET /api/v1/push/status", protect(s.handlePushStatus))
+	mux.Handle("POST /api/v1/push/test", protect(s.handlePushTest))
 
 	// Local admin-only management endpoints (protected by admin session + forced password change)
 	if isAdminListener {
@@ -120,10 +142,16 @@ func (s *Server) buildMux(isAdminListener bool) http.Handler {
 		mux.Handle("GET /api/v1/pair/devices", adminOnly(s.handleListPairedDevices))
 		mux.Handle("POST /api/v1/pair/revoke", adminOnly(s.handlePairRevoke))
 		mux.Handle("POST /api/v1/storage/scan", adminOnly(s.handleStorageScan))
+		mux.Handle("GET /api/v1/storage/tf", adminOnly(s.handleTFInventory))
+		mux.Handle("POST /api/v1/storage/tf/mount", adminOnly(s.handleTFMount))
+		mux.Handle("POST /api/v1/storage/tf/format", adminOnly(s.handleTFFormat))
 		mux.Handle("GET /api/v1/diagnostics", adminOnly(s.handleDiagnostics))
 		mux.Handle("GET /api/v1/system/version", adminOnly(s.handleSystemVersion))
 		mux.Handle("GET /api/v1/system/update/check", adminOnly(s.handleUpdateCheck))
 		mux.Handle("POST /api/v1/system/update/apply", adminOnly(s.handleUpdateApply))
+		mux.Handle("GET /api/v1/admin/push/status", adminOnly(s.handlePushStatus))
+		mux.Handle("POST /api/v1/admin/push/toggle", adminOnly(s.handlePushToggle))
+		mux.Handle("POST /api/v1/admin/push/test", adminOnly(s.handlePushTest))
 
 		if s.webFS != nil {
 			fileServer := http.FileServer(http.FS(s.webFS))
@@ -145,19 +173,13 @@ func (s *Server) authMiddleware(isAdminListener bool, next http.HandlerFunc) htt
 			next(w, r)
 			return
 		}
-		if isAdminListener {
-			if s.auth != nil {
-				sess, err := s.auth.ValidateSession(r.Context(), extractAdminSessionToken(r))
-				if err == nil {
-					if sess.MustChangePassword {
-						writeError(w, http.StatusForbidden, "password_change_required", auth.ErrPasswordChangeRequired.Error())
-						return
-					}
-					next(w, r)
+		if isAdminListener && s.auth != nil {
+			sess, err := s.auth.ValidateSession(r.Context(), extractAdminSessionToken(r))
+			if err == nil {
+				if sess.MustChangePassword {
+					writeError(w, http.StatusForbidden, "password_change_required", auth.ErrPasswordChangeRequired.Error())
 					return
 				}
-			}
-			if s.cfg.AllowUnauthLocal {
 				next(w, r)
 				return
 			}
@@ -168,20 +190,12 @@ func (s *Server) authMiddleware(isAdminListener bool, next http.HandlerFunc) htt
 
 func (s *Server) adminSessionMiddleware(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.auth == nil && s.cfg.AllowUnauthLocal {
-			next(w, r)
-			return
-		}
 		if s.auth == nil {
 			writeError(w, http.StatusUnauthorized, "unauthorized", auth.ErrUnauthenticated.Error())
 			return
 		}
 		sess, err := s.auth.ValidateSession(r.Context(), extractAdminSessionToken(r))
 		if err != nil {
-			if s.cfg.AllowUnauthLocal {
-				next(w, r)
-				return
-			}
 			writeError(w, http.StatusUnauthorized, "unauthorized", auth.ErrUnauthenticated.Error())
 			return
 		}
@@ -196,8 +210,7 @@ func (s *Server) adminSessionMiddleware(next http.HandlerFunc) http.Handler {
 func (s *Server) handleAdminAuthMe(w http.ResponseWriter, r *http.Request) {
 	if s.auth == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"authenticated":           true,
-			"username":                "admin",
+			"authenticated":           false,
 			"must_change_password":    false,
 			"default_password_active": false,
 		})
@@ -399,6 +412,68 @@ func (s *Server) handleStorageScan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.store.EnrichStorageStats(r.Context()))
 }
 
+func (s *Server) handleTFInventory(w http.ResponseWriter, r *http.Request) {
+	if s.tf == nil {
+		writeJSON(w, http.StatusOK, storage.TFInventory{
+			Supported:   false,
+			StorageRoot: s.cfg.StorageRoot,
+			AvailableFS: []string{},
+			Tools:       map[string]bool{},
+			Disks:       []storage.TFDiskInfo{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.tf.Inventory(r.Context()))
+}
+
+func (s *Server) handleTFMount(w http.ResponseWriter, r *http.Request) {
+	if s.tf == nil {
+		writeError(w, http.StatusServiceUnavailable, "tf_unavailable", "TF 卡管理服务未初始化")
+		return
+	}
+	var req storage.MountRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体格式无效")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	res, err := s.tf.MountReadOnly(ctx, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "tf_mount_failed", err.Error())
+		return
+	}
+	if res.HasTeslaCam && s.store != nil {
+		_ = s.store.IncrementalScan(ctx)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleTFFormat(w http.ResponseWriter, r *http.Request) {
+	if s.tf == nil {
+		writeError(w, http.StatusServiceUnavailable, "tf_unavailable", "TF 卡管理服务未初始化")
+		return
+	}
+	var req storage.FormatRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体格式无效")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	defer cancel()
+
+	res, err := s.tf.Format(ctx, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "tf_format_failed", err.Error())
+		return
+	}
+	if s.store != nil {
+		_ = s.store.Rebuild(ctx)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleTailscaleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.ts.Status(r.Context()))
 }
@@ -476,6 +551,9 @@ func (s *Server) handlePairRevoke(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusInternalServerError, "revoke_failed", err.Error())
 		return
+	}
+	if s.notify != nil {
+		_ = s.notify.Unregister(r.Context(), req.ClientID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "client_id": req.ClientID})
 }
@@ -671,6 +749,104 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handlePushStatus(w http.ResponseWriter, r *http.Request) {
+	if s.notify == nil {
+		writeJSON(w, http.StatusOK, notify.Status{Enabled: false, Subscriptions: []notify.Subscription{}})
+		return
+	}
+	st, err := s.notify.Status(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "push_status_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handlePushRegister(w http.ResponseWriter, r *http.Request) {
+	if s.notify == nil {
+		writeError(w, http.StatusServiceUnavailable, "push_unavailable", "推送服务未初始化")
+		return
+	}
+	var req notify.RegisterRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体格式无效")
+		return
+	}
+	// If called by a paired device over Bearer token, anchor client_id to that paired device.
+	if tok := extractBearerToken(r); tok != "" {
+		if dev, err := s.pairing.ValidateToken(r.Context(), tok, clientIP(r)); err == nil {
+			req.ClientID = dev.ClientID
+			if req.DeviceName == "" {
+				req.DeviceName = dev.DeviceName
+			}
+		}
+	}
+	if _, err := s.notify.Register(r.Context(), req); err != nil {
+		writeError(w, http.StatusBadRequest, "push_register_failed", err.Error())
+		return
+	}
+	st, err := s.notify.Status(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "push_status_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handlePushUnregister(w http.ResponseWriter, r *http.Request) {
+	if s.notify == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	var req struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if tok := extractBearerToken(r); tok != "" {
+		if dev, err := s.pairing.ValidateToken(r.Context(), tok, clientIP(r)); err == nil {
+			req.ClientID = dev.ClientID
+		}
+	}
+	if err := s.notify.Unregister(r.Context(), req.ClientID); err != nil {
+		writeError(w, http.StatusBadRequest, "push_unregister_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePushToggle(w http.ResponseWriter, r *http.Request) {
+	if s.notify == nil {
+		writeError(w, http.StatusServiceUnavailable, "push_unavailable", "推送服务未初始化")
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体格式无效")
+		return
+	}
+	if err := s.notify.SetEnabled(r.Context(), req.Enabled); err != nil {
+		writeError(w, http.StatusInternalServerError, "push_toggle_failed", err.Error())
+		return
+	}
+	st, _ := s.notify.Status(r.Context())
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handlePushTest(w http.ResponseWriter, r *http.Request) {
+	if s.notify == nil {
+		writeError(w, http.StatusServiceUnavailable, "push_unavailable", "推送服务未初始化")
+		return
+	}
+	n, err := s.notify.SendTest(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "push_test_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sent": n})
 }
 
 func parseClipQuery(r *http.Request) index.ClipQuery {

@@ -5,8 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 )
 
@@ -28,9 +31,10 @@ type Config struct {
 	SpaceWarnPct     float64 `json:"space_warn_pct"`
 	WebRTCStreamURL      string  `json:"webrtc_stream_url,omitempty"`
 	GitHubRepo           string  `json:"github_repo,omitempty"`
+	PushRelayURL         string  `json:"push_relay_url,omitempty"`
+	PushEnabled          bool    `json:"push_enabled"`
 	AdminDefaultUser     string  `json:"admin_default_user,omitempty"`
 	AdminDefaultPassword string  `json:"admin_default_password,omitempty"`
-	AllowUnauthLocal     bool    `json:"allow_unauth_local"`
 }
 
 // Default returns safe defaults suitable for both local dev and OpenWrt F50.
@@ -49,9 +53,10 @@ func Default() Config {
 		PairTTLSec:           600,
 		SpaceWarnPct:         85.0,
 		GitHubRepo:           "lzytaro/tesla-sentry",
+		PushRelayURL:         "",
+		PushEnabled:          true,
 		AdminDefaultUser:     "admin",
 		AdminDefaultPassword: "",
-		AllowUnauthLocal:     false,
 	}
 }
 
@@ -92,10 +97,78 @@ func Load(path string) (Config, error) {
 		cfg.RemotePort = 8080
 	}
 
+	if path != "" && migrateVolatileDataDir(path, &cfg, isVolatileVarPath) {
+		dirty = true
+	}
+
 	if path != "" && dirty {
 		_ = Save(path, cfg)
 	}
 	return cfg, nil
+}
+
+// isVolatileVarPath reports whether dataDir lives under a tmpfs /tmp mount (as /var does on OpenWrt).
+func isVolatileVarPath(dataDir string) bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	clean := filepath.Clean(strings.TrimSpace(dataDir))
+	if !strings.HasPrefix(clean, "/var/") && clean != "/var" {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks("/var")
+	if err != nil {
+		return false
+	}
+	return resolved == "/tmp" || strings.HasPrefix(resolved, "/tmp/")
+}
+
+// migrateVolatileDataDir moves a volatile OpenWrt /var/... data_dir into a persistent sibling
+// directory alongside the config file (e.g. /etc/tesla-sentry/data) and copies any existing DB.
+func migrateVolatileDataDir(configPath string, cfg *Config, volatileFn func(string) bool) bool {
+	if cfg == nil || strings.TrimSpace(configPath) == "" || volatileFn == nil {
+		return false
+	}
+	oldDir := filepath.Clean(strings.TrimSpace(cfg.DataDir))
+	if !volatileFn(oldDir) {
+		return false
+	}
+	persistentDir := filepath.Join(filepath.Dir(configPath), "data")
+	if persistentDir == oldDir {
+		return false
+	}
+	if err := os.MkdirAll(persistentDir, 0o700); err != nil {
+		return false
+	}
+	// Copy existing SQLite database (and WAL/SHM sidecars if present) if destination DB does not exist yet.
+	srcDB := filepath.Join(oldDir, "sentry-index.db")
+	dstDB := filepath.Join(persistentDir, "sentry-index.db")
+	if _, dstErr := os.Stat(dstDB); errors.Is(dstErr, os.ErrNotExist) {
+		if _, srcErr := os.Stat(srcDB); srcErr == nil {
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				_ = copyFileIfExists(srcDB+suffix, dstDB+suffix, 0o600)
+			}
+		}
+	}
+	cfg.DataDir = persistentDir
+	return true
+}
+
+func copyFileIfExists(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // Save writes config atomically to disk.

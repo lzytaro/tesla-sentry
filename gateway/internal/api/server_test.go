@@ -19,6 +19,7 @@ import (
 	"github.com/lzytaro/tesla-sentry/gateway/internal/domain"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/index"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/live"
+	"github.com/lzytaro/tesla-sentry/gateway/internal/notify"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/pairing"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/storage"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/tailscale"
@@ -223,5 +224,212 @@ func TestEndToEndRemoteAuthRangeStreamAndLiveFallback(t *testing.T) {
 	_ = liveRes.Body.Close()
 	if caps.Mode != domain.LiveModeRollingClip || !caps.Supported {
 		t.Fatalf("expected rolling_clip fallback, got %+v", caps)
+	}
+}
+
+func TestEndToEndPushRegistrationTestAndSentryTrigger(t *testing.T) {
+	tmp := t.TempDir()
+	baseFolder := filepath.Join(tmp, "TeslaCam", "SentryClips", "2026-11-27_14-32-00")
+	if err := os.MkdirAll(baseFolder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeDummyMP4 := func(path string, mod time.Time) {
+		var mp4 bytes.Buffer
+		mp4.Write([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '1'})
+		if err := os.WriteFile(path, mp4.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(path, mod, mod)
+	}
+	oldMod := time.Now().Add(-2 * time.Hour)
+	writeDummyMP4(filepath.Join(baseFolder, "2026-11-27_14-32-00-front.mp4"), oldMod)
+
+	type relayCall struct {
+		Auth        string
+		EventID     string
+		Camera      string
+		Reason      string
+		VehicleName string
+		IsTest      bool
+	}
+	var calls []relayCall
+	relayTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/notify" {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			EventID     string `json:"event_id"`
+			Camera      string `json:"camera"`
+			Reason      string `json:"reason"`
+			VehicleName string `json:"vehicle_name"`
+			IsTest      bool   `json:"is_test"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		calls = append(calls, relayCall{
+			Auth:        r.Header.Get("Authorization"),
+			EventID:     body.EventID,
+			Camera:      body.Camera,
+			Reason:      body.Reason,
+			VehicleName: body.VehicleName,
+			IsTest:      body.IsTest,
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer relayTS.Close()
+
+	cfg := config.Default()
+	cfg.DeviceID = "f50-push-test"
+	cfg.VehicleName = "Model Y 哨影测试"
+	cfg.StorageRoot = tmp
+	cfg.DataDir = filepath.Join(tmp, "data")
+	cfg.FileSettleSec = 1
+	cfg.PushRelayURL = relayTS.URL
+	cfg.PushEnabled = true
+
+	src := storage.NewLocalDirSource(cfg.StorageRoot, "local_dir", cfg.FileSettleDuration(), cfg.SpaceWarnPct)
+	store, err := index.Open(cfg.DBPath(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if err := store.IncrementalScan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	notifySvc, err := notify.NewService(store.DB(), cfg.PushRelayURL, cfg.VehicleName, cfg.PushEnabled, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing, _ := store.ListEvents(context.Background(), index.ClipQuery{EventType: domain.EventTypeSentry, Limit: 500})
+	notifySvc.SeedBaseline(context.Background(), existing)
+	store.SetOnScanComplete(func(ctx context.Context) {
+		evs, err := store.ListEvents(ctx, index.ClipQuery{EventType: domain.EventTypeSentry, Limit: 20})
+		if err == nil {
+			notifySvc.NotifyNewSentryEvents(ctx, evs)
+		}
+	})
+
+	authSvc, err := auth.NewService(store.DB(), auth.DefaultUsername, auth.DefaultPassword, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsSvc := tailscale.NewService(fakeTSRunner{jsonOut: `{}`}, nil)
+	pairSvc := pairing.NewService(store.DB(), 10*time.Minute, func(ctx context.Context) (string, string, string, string, int) {
+		return cfg.DeviceID, cfg.VehicleName, "", "100.64.0.1", 8080
+	}, nil)
+	liveProv := live.NewProvider(store, "")
+
+	srv := NewServer(cfg, src, store, authSvc, pairSvc, tsSvc, liveProv, nil, nil)
+	srv.SetNotifyService(notifySvc)
+	adminTS := httptest.NewServer(srv.AdminHandler())
+	defer adminTS.Close()
+	remoteTS := httptest.NewServer(srv.RemoteHandler())
+	defer remoteTS.Close()
+
+	// 1. Login admin, change default password, and pair a phone
+	jar, _ := cookiejar.New(nil)
+	adminClient := &http.Client{Jar: jar}
+	if _, err := adminClient.Post(adminTS.URL+"/api/v1/admin/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"`+auth.DefaultPassword+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adminClient.Post(adminTS.URL+"/api/v1/admin/auth/change-password", "application/json", strings.NewReader(`{"old_password":"`+auth.DefaultPassword+`","new_password":"PushTestSecure99"}`)); err != nil {
+		t.Fatal(err)
+	}
+	pairRes, err := adminClient.Post(adminTS.URL+"/api/v1/pair/start", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pairCode domain.PairingCode
+	_ = json.NewDecoder(pairRes.Body).Decode(&pairCode)
+	_ = pairRes.Body.Close()
+
+	claimRes, err := http.Post(remoteTS.URL+"/api/v1/pair/claim", "application/json", strings.NewReader(`{"code":"`+pairCode.Code+`","device_name":"iPhone 16 Pro"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cred domain.DeviceCredential
+	_ = json.NewDecoder(claimRes.Body).Decode(&cred)
+	_ = claimRes.Body.Close()
+
+	// 2. Phone registers opaque push_token
+	regBody := `{"push_token":"syp1_opaque_test_token","relay_url":"` + relayTS.URL + `"}`
+	regReq, _ := http.NewRequest("POST", remoteTS.URL+"/api/v1/push/register", strings.NewReader(regBody))
+	regReq.Header.Set("Authorization", "Bearer "+cred.Token)
+	regReq.Header.Set("Content-Type", "application/json")
+	regRes, err := http.DefaultClient.Do(regReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var regSt notify.Status
+	if err := json.NewDecoder(regRes.Body).Decode(&regSt); err != nil {
+		t.Fatalf("decode push register status: %v", err)
+	}
+	_ = regRes.Body.Close()
+	if regRes.StatusCode != http.StatusOK {
+		t.Fatalf("push register expected 200, got %d", regRes.StatusCode)
+	}
+	if regSt.ActiveCount != 1 || len(regSt.Subscriptions) != 1 {
+		t.Fatalf("expected 1 active subscription in register response, got %+v", regSt)
+	}
+
+	// 3. Send test notification via device endpoint
+	testReq, _ := http.NewRequest("POST", remoteTS.URL+"/api/v1/push/test", nil)
+	testReq.Header.Set("Authorization", "Bearer "+cred.Token)
+	testRes, err := http.DefaultClient.Do(testReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = testRes.Body.Close()
+	if testRes.StatusCode != http.StatusOK {
+		t.Fatalf("push test expected 200, got %d", testRes.StatusCode)
+	}
+	if len(calls) != 1 || !calls[0].IsTest || calls[0].Auth != "Bearer syp1_opaque_test_token" {
+		t.Fatalf("unexpected test relay call: %+v", calls)
+	}
+
+	// 4. Add a brand new Sentry event and trigger scan -> should notify relay
+	nowTs := time.Now().Add(-20 * time.Second).Format("2006-01-02_15-04-05")
+	newFolder := filepath.Join(tmp, "TeslaCam", "SentryClips", nowTs)
+	if err := os.MkdirAll(newFolder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eventJSON := `{"timestamp":"` + time.Now().Add(-20*time.Second).Format(time.RFC3339) + `","city":"Shanghai","reason":"sentry_aware_object_detection","camera":"3"}`
+	if err := os.WriteFile(filepath.Join(newFolder, "event.json"), []byte(eventJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeDummyMP4(filepath.Join(newFolder, nowTs+"-left_repeater.mp4"), time.Now().Add(-15*time.Second))
+
+	if err := store.IncrementalScan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 relay calls (test + sentry), got %d: %+v", len(calls), calls)
+	}
+	if calls[1].IsTest || calls[1].EventID == "" || calls[1].VehicleName != cfg.VehicleName {
+		t.Fatalf("unexpected sentry relay call: %+v", calls[1])
+	}
+
+	// 5. Revoking the paired phone also removes its push subscription
+	revRes, err := adminClient.Post(adminTS.URL+"/api/v1/pair/revoke", "application/json", strings.NewReader(`{"client_id":"`+cred.ClientID+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = revRes.Body.Close()
+	if revRes.StatusCode != http.StatusOK {
+		t.Fatalf("pair revoke expected 200, got %d", revRes.StatusCode)
+	}
+	stRes, err := adminClient.Get(adminTS.URL + "/api/v1/admin/push/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st notify.Status
+	_ = json.NewDecoder(stRes.Body).Decode(&st)
+	_ = stRes.Body.Close()
+	if st.ActiveCount != 0 {
+		t.Fatalf("expected 0 active push subscriptions after pair revoke, got %d", st.ActiveCount)
 	}
 }
