@@ -427,7 +427,7 @@ func (s *Store) ListClips(ctx context.Context, q ClipQuery) ([]domain.Clip, erro
 	}
 	defer rows.Close()
 
-	var out []domain.Clip
+	out := make([]domain.Clip, 0)
 	for rows.Next() {
 		c, err := scanClip(rows)
 		if err != nil {
@@ -568,7 +568,7 @@ func (s *Store) Cameras(ctx context.Context) ([]domain.CameraInfo, error) {
 	}
 	defer rows.Close()
 
-	var cams []domain.CameraInfo
+	cams := make([]domain.CameraInfo, 0)
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err == nil {
@@ -592,7 +592,7 @@ func (s *Store) EnrichStorageStats(ctx context.Context) domain.StorageStatus {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT camera FROM clips;`)
 	if err == nil {
 		defer rows.Close()
-		var cams []domain.CameraInfo
+		cams := make([]domain.CameraInfo, 0)
 		for rows.Next() {
 			var raw string
 			if scanErr := rows.Scan(&raw); scanErr == nil {
@@ -601,6 +601,9 @@ func (s *Store) EnrichStorageStats(ctx context.Context) domain.StorageStatus {
 		}
 		sort.Slice(cams, func(i, j int) bool { return cams[i].Order < cams[j].Order })
 		st.Cameras = cams
+	}
+	if st.Cameras == nil {
+		st.Cameras = []domain.CameraInfo{}
 	}
 	if s.lastScanAt != nil {
 		t := *s.lastScanAt

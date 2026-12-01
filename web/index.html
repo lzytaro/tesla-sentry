@@ -320,6 +320,42 @@
   .upload-drop strong { display: block; font-size: 14px; margin-bottom: 4px; }
   .upload-drop span { display: block; font-size: 12px; color: var(--text-2); }
 
+  .progress-card {
+    background: var(--surface);
+    border-radius: 14px;
+    padding: 13px 15px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .progress-head strong { font-weight: 600; color: var(--text); }
+  .progress-head span { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--blue); }
+  .progress-track {
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: #e5e5ea;
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--blue);
+    transition: width 0.25s ease;
+  }
+  .progress-bar.done { background: var(--green); }
+  .progress-bar.err { background: var(--red); }
+  .progress-meta { font-size: 12px; color: var(--text-2); }
+
   /* Responsive Sheet / Modal */
   .modal-backdrop {
     position: fixed;
@@ -1417,6 +1453,15 @@
           <button type="button" class="btn-primary btn-full" id="applyUpdateBtn" hidden>下载并一键升级</button>
         </div>
 
+        <div class="progress-card" id="onlineProgressBox" hidden>
+          <div class="progress-head">
+            <strong id="onlineProgressStage">准备升级...</strong>
+            <span id="onlineProgressPct">0%</span>
+          </div>
+          <div class="progress-track"><div class="progress-bar" id="onlineProgressBar"></div></div>
+          <div class="progress-meta" id="onlineProgressMeta">正在连接更新源</div>
+        </div>
+
         <div class="log-card" id="releaseNotesBox" hidden>
           <div class="log-head">
             <span id="releaseNotesTitle">新版本说明</span>
@@ -1442,6 +1487,14 @@
             </div>
             <button type="submit" class="btn-primary btn-full" id="uploadSubmitBtn">上传并立即升级</button>
           </div>
+        </div>
+        <div class="progress-card" id="uploadProgressBox" hidden>
+          <div class="progress-head">
+            <strong id="uploadProgressStage">正在上传...</strong>
+            <span id="uploadProgressPct">0%</span>
+          </div>
+          <div class="progress-track"><div class="progress-bar" id="uploadProgressBar"></div></div>
+          <div class="progress-meta" id="uploadProgressMeta">请勿关闭页面</div>
         </div>
         <div class="sub" style="padding:0 4px;line-height:1.5;">
           升级前会自动校验文件架构（<code>linux/arm64</code> / <code>linux/arm</code>）并保留旧版本备份，配置文件与密码不会丢失。
@@ -2373,24 +2426,84 @@
     }
   });
 
+  function setProgressUI(prefix, pct, stage, meta, variant = '') {
+    const box = document.getElementById(`${prefix}ProgressBox`);
+    const bar = document.getElementById(`${prefix}ProgressBar`);
+    const pctEl = document.getElementById(`${prefix}ProgressPct`);
+    const stageEl = document.getElementById(`${prefix}ProgressStage`);
+    const metaEl = document.getElementById(`${prefix}ProgressMeta`);
+    box.hidden = false;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    bar.style.width = `${clamped}%`;
+    bar.className = 'progress-bar' + (variant ? ` ${variant}` : '');
+    pctEl.textContent = `${clamped}%`;
+    stageEl.textContent = stage;
+    metaEl.textContent = meta || '';
+  }
+
+  async function waitForGatewayRestart(prefix, expectedVer) {
+    setProgressUI(prefix, 98, '正在重启网关服务...', '等待新版本启动并恢复响应');
+    await new Promise(r => setTimeout(r, 1800));
+    for (let i = 0; i < 24; i++) {
+      try {
+        const res = await fetch('/api/v1/health', { cache: 'no-store' });
+        if (res.ok) {
+          const h = await res.json().catch(() => ({}));
+          setProgressUI(prefix, 100, `已升级至 v${h.version || expectedVer || ''}`, '服务已就绪，即将自动刷新页面', 'done');
+          toast(`升级完成，当前版本 v${h.version || expectedVer || ''}`);
+          setTimeout(() => window.location.reload(), 900);
+          return;
+        }
+      } catch {}
+      setProgressUI(prefix, 98, '正在重启网关服务...', `等待服务恢复（${i + 1}s）...`);
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    setProgressUI(prefix, 100, '重启耗时较长', '请稍后手动刷新页面确认版本', 'done');
+  }
+
   document.getElementById('applyUpdateBtn').addEventListener('click', async () => {
     const proxy = currentProxyParam();
     const channel = proxy ? `通过 ${proxy} 代理下载` : '直接从 GitHub 下载';
     if (!window.confirm(`确认${channel}新版本、校验 SHA-256 并自动重启服务？配置文件与密码会被保留。`)) return;
     const btn = document.getElementById('applyUpdateBtn');
+    const checkBtn = document.getElementById('checkUpdateBtn');
     btn.disabled = true;
-    btn.textContent = '正在下载并校验...';
+    checkBtn.disabled = true;
+    btn.textContent = '升级中...';
+    setProgressUI('online', 5, '正在启动在线升级...', channel);
+
+    const stageLabels = {
+      checking: '检查版本信息',
+      downloading: '下载升级包',
+      verifying: '核对 SHA-256',
+      extracting: '解压并校验架构',
+      installing: '备份并替换程序',
+      restarting: '重启网关服务'
+    };
+    const pollTimer = setInterval(async () => {
+      try {
+        const p = await fetch('/api/v1/system/update/progress', { credentials: 'same-origin' }).then(r => r.json());
+        if (p && p.stage && p.stage !== 'idle') {
+          const title = stageLabels[p.stage] || p.stage;
+          setProgressUI('online', p.percent || 0, title, p.message || '', p.stage === 'error' ? 'err' : '');
+        }
+      } catch {}
+    }, 350);
+
     try {
       const res = await api('/api/v1/system/update/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ proxy_url: proxy })
       });
-      toast(res.message || '升级成功，服务正在重启...');
-      setTimeout(() => window.location.reload(), 4500);
+      clearInterval(pollTimer);
+      await waitForGatewayRestart('online', res.to_version);
     } catch (e) {
+      clearInterval(pollTimer);
+      setProgressUI('online', 100, '升级失败', e.message, 'err');
       toast('升级失败：' + e.message);
       btn.disabled = false;
+      checkBtn.disabled = false;
       btn.textContent = '重新尝试升级';
     }
   });
@@ -2435,16 +2548,46 @@
 
     const btn = document.getElementById('uploadSubmitBtn');
     btn.disabled = true;
-    btn.textContent = '正在上传并校验架构...';
+    btn.textContent = '升级中...';
+    setProgressUI('upload', 2, '正在上传升级包...', `0.00 / ${(state.uploadFile.size / (1024 * 1024)).toFixed(2)} MB`);
+
+    const fd = new FormData();
+    fd.append('package', state.uploadFile);
+    const sha = document.getElementById('uploadShaInput').value.trim();
+    if (sha) fd.append('sha256', sha);
+
     try {
-      const fd = new FormData();
-      fd.append('package', state.uploadFile);
-      const sha = document.getElementById('uploadShaInput').value.trim();
-      if (sha) fd.append('sha256', sha);
-      const res = await api('/api/v1/system/update/upload', { method: 'POST', body: fd });
-      toast(res.message || '上传升级成功，服务正在重启...');
-      setTimeout(() => window.location.reload(), 4500);
+      const res = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/v1/system/update/upload', true);
+        xhr.withCredentials = true;
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const ratio = ev.loaded / ev.total;
+            const pct = Math.max(2, Math.min(82, Math.round(ratio * 82)));
+            const loadedMB = (ev.loaded / (1024 * 1024)).toFixed(2);
+            const totalMB = (ev.total / (1024 * 1024)).toFixed(2);
+            setProgressUI('upload', pct, '正在上传升级包...', `${loadedMB} / ${totalMB} MB`);
+          }
+        };
+        xhr.upload.onload = () => {
+          setProgressUI('upload', 88, '正在校验架构并安装...', '校验 ELF / manifest.json 并备份旧版本');
+        };
+        xhr.onload = () => {
+          let data = {};
+          try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(data);
+          } else {
+            reject(new Error((data.error && data.error.message) || `上传升级失败 (${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('网络连接中断，上传失败'));
+        xhr.send(fd);
+      });
+      await waitForGatewayRestart('upload', res.to_version);
     } catch (err) {
+      setProgressUI('upload', 100, '上传升级失败', err.message, 'err');
       errEl.textContent = err.message;
       errEl.classList.add('show');
       btn.disabled = false;

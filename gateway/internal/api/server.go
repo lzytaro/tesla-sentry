@@ -148,6 +148,7 @@ func (s *Server) buildMux(isAdminListener bool) http.Handler {
 		mux.Handle("GET /api/v1/diagnostics", adminOnly(s.handleDiagnostics))
 		mux.Handle("GET /api/v1/system/version", adminOnly(s.handleSystemVersion))
 		mux.Handle("GET /api/v1/system/update/check", adminOnly(s.handleUpdateCheck))
+		mux.Handle("GET /api/v1/system/update/progress", adminOnly(s.handleUpdateProgress))
 		mux.Handle("POST /api/v1/system/update/apply", adminOnly(s.handleUpdateApply))
 		mux.Handle("POST /api/v1/system/update/proxy", adminOnly(s.handleUpdateProxy))
 		mux.Handle("POST /api/v1/system/update/upload", adminOnly(s.handleUpdateUpload))
@@ -766,6 +767,14 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleUpdateProgress(w http.ResponseWriter, r *http.Request) {
+	if s.updater == nil {
+		writeJSON(w, http.StatusOK, updater.UpdateProgress{Stage: "idle", Percent: 0})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.updater.Progress())
 }
 
 func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {

@@ -215,6 +215,10 @@ func TestProxyCheckAndDownloadFallback(t *testing.T) {
 	if !res.Applied || res.ToVersion != "0.4.0" || res.ProxyURL != proxySrv.URL {
 		t.Fatalf("unexpected proxy ApplyResult: %+v", res)
 	}
+	prog := svc.Progress()
+	if prog.Stage != "restarting" || prog.Percent != 100 {
+		t.Fatalf("expected restarting 100%% progress after apply, got %+v", prog)
+	}
 	got, _ := os.ReadFile(fakeExe)
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("expected replaced ELF payload")

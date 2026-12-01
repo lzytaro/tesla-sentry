@@ -433,3 +433,62 @@ func TestEndToEndPushRegistrationTestAndSentryTrigger(t *testing.T) {
 		t.Fatalf("expected 0 active push subscriptions after pair revoke, got %d", st.ActiveCount)
 	}
 }
+
+func TestEmptyStorageReturnsJSONArraysNeverNull(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Default()
+	cfg.DeviceID = "f50-empty"
+	cfg.StorageRoot = filepath.Join(tmp, "empty-mount")
+	_ = os.MkdirAll(cfg.StorageRoot, 0o755)
+	cfg.DataDir = filepath.Join(tmp, "data")
+
+	src := storage.NewLocalDirSource(cfg.StorageRoot, "local_dir", 0, 85)
+	store, err := index.Open(cfg.DBPath(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	authSvc, err := auth.NewService(store.DB(), auth.DefaultUsername, auth.DefaultPassword, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsSvc := tailscale.NewService(fakeTSRunner{jsonOut: `{}`}, nil)
+	pairSvc := pairing.NewService(store.DB(), 10*time.Minute, func(ctx context.Context) (string, string, string, string, int) {
+		return cfg.DeviceID, cfg.VehicleName, "", "100.64.0.1", 8080
+	}, nil)
+	liveProv := live.NewProvider(store, "")
+
+	srv := NewServer(cfg, src, store, authSvc, pairSvc, tsSvc, liveProv, nil, nil)
+	adminTS := httptest.NewServer(srv.AdminHandler())
+	defer adminTS.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	_, _ = client.Post(adminTS.URL+"/api/v1/admin/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"`+auth.DefaultPassword+`"}`))
+	_, _ = client.Post(adminTS.URL+"/api/v1/admin/auth/change-password", "application/json", strings.NewReader(`{"old_password":"`+auth.DefaultPassword+`","new_password":"EmptyCheckPass99"}`))
+
+	for _, tc := range []struct {
+		path    string
+		mustSub string
+	}{
+		{"/api/v1/storage", `"cameras":[]`},
+		{"/api/v1/live/capabilities", `"cameras":[]`},
+		{"/api/v1/events", `"events":[]`},
+		{"/api/v1/clips", `"clips":[]`},
+	} {
+		res, err := client.Get(adminTS.URL + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", tc.path, err)
+		}
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d: %s", tc.path, res.StatusCode, buf.String())
+		}
+		if !strings.Contains(buf.String(), tc.mustSub) {
+			t.Fatalf("GET %s expected %s (not null), got: %s", tc.path, tc.mustSub, buf.String())
+		}
+	}
+}

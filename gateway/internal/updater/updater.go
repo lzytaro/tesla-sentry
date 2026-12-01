@@ -69,6 +69,18 @@ type ApplyResult struct {
 	Message        string `json:"message"`
 }
 
+// UpdateProgress reports live stage and byte-level progress during an upgrade.
+type UpdateProgress struct {
+	Active          bool      `json:"active"`
+	Stage           string    `json:"stage"` // idle | checking | downloading | verifying | extracting | installing | restarting | error
+	Percent         int       `json:"percent"`
+	DownloadedBytes int64     `json:"downloaded_bytes"`
+	TotalBytes      int64     `json:"total_bytes"`
+	Message         string    `json:"message"`
+	Error           string    `json:"error,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
 // Service checks GitHub Releases (with optional gh-proxy.com acceleration) and performs
 // SHA-256 verified self-upgrades from GitHub or manually uploaded packages.
 type Service struct {
@@ -85,6 +97,7 @@ type Service struct {
 
 	mu       sync.RWMutex
 	proxyURL string
+	progress UpdateProgress
 }
 
 // NewService constructs a GitHub Release updater service.
@@ -104,7 +117,51 @@ func NewService(repo, currentVersion string, logFn func(ctx context.Context, lev
 		restartFn:      defaultRestart,
 		logEvent:       logFn,
 		proxyURL:       DefaultProxyURL,
+		progress:       UpdateProgress{Stage: "idle", Percent: 0},
 	}
+}
+
+// Progress returns the latest live upgrade progress snapshot.
+func (s *Service) Progress() UpdateProgress {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.progress
+}
+
+func (s *Service) setProgress(active bool, stage string, percent int, downloaded, total int64, msg string) {
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 100 {
+		percent = 100
+	}
+	s.mu.Lock()
+	s.progress = UpdateProgress{
+		Active:          active,
+		Stage:           stage,
+		Percent:         percent,
+		DownloadedBytes: downloaded,
+		TotalBytes:      total,
+		Message:         msg,
+		UpdatedAt:       time.Now().UTC(),
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) failProgress(err error) {
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	s.mu.Lock()
+	p := s.progress
+	p.Active = false
+	p.Stage = "error"
+	p.Error = msg
+	p.Message = "升级失败：" + msg
+	p.UpdatedAt = time.Now().UTC()
+	s.progress = p
+	s.mu.Unlock()
 }
 
 // SetProxyURL updates the default GitHub proxy prefix (empty string disables proxy).
@@ -360,15 +417,21 @@ func (s *Service) ApplyUpgrade(ctx context.Context) (ApplyResult, error) {
 
 // ApplyUpgradeWithProxy performs an online upgrade with optional per-call proxy override.
 func (s *Service) ApplyUpgradeWithProxy(ctx context.Context, proxyURL string, overrideProxy bool) (ApplyResult, error) {
+	s.setProgress(true, "checking", 5, 0, 0, "正在获取最新版本信息...")
 	info, err := s.CheckLatestWithProxy(ctx, proxyURL, overrideProxy)
 	if err != nil {
+		s.failProgress(err)
 		return ApplyResult{}, err
 	}
 	if !info.HasUpdate {
-		return ApplyResult{}, errors.New("当前已是最新版本，无需升级")
+		err := errors.New("当前已是最新版本，无需升级")
+		s.failProgress(err)
+		return ApplyResult{}, err
 	}
 	if info.AssetURL == "" {
-		return ApplyResult{}, fmt.Errorf("最新 Release（v%s）未包含适用于 %s 的安装包", info.LatestVersion, info.TargetArch)
+		err := fmt.Errorf("最新 Release（v%s）未包含适用于 %s 的安装包", info.LatestVersion, info.TargetArch)
+		s.failProgress(err)
+		return ApplyResult{}, err
 	}
 
 	effectiveProxy := info.ProxyURL
@@ -380,32 +443,45 @@ func (s *Service) ApplyUpgradeWithProxy(ctx context.Context, proxyURL string, ov
 
 	tmpDir, err := os.MkdirTemp("", "shaoying-upgrade-*")
 	if err != nil {
+		s.failProgress(err)
 		return ApplyResult{}, err
 	}
 	defer os.RemoveAll(tmpDir)
 
+	s.setProgress(true, "downloading", 10, 0, info.AssetSize, "正在连接并下载更新包...")
 	tarPath := filepath.Join(tmpDir, info.AssetName)
-	actualSHA, usedProxy, err := s.downloadAssetWithFallback(ctx, info.AssetURL, effectiveProxy, tarPath)
+	actualSHA, usedProxy, err := s.downloadAssetWithFallback(ctx, info.AssetURL, effectiveProxy, tarPath, info.AssetSize)
 	if err != nil {
-		return ApplyResult{}, fmt.Errorf("下载更新包失败：%w", err)
+		wrapped := fmt.Errorf("下载更新包失败：%w", err)
+		s.failProgress(wrapped)
+		return ApplyResult{}, wrapped
 	}
 
 	if info.ChecksumURL != "" {
+		s.setProgress(true, "verifying", 80, info.AssetSize, info.AssetSize, "正在核对 SHA-256 校验值...")
 		expectedSHA, err := s.fetchSHAWithFallback(ctx, info.ChecksumURL, effectiveProxy)
 		if err != nil {
-			return ApplyResult{}, fmt.Errorf("获取 SHA-256 校验文件失败：%w", err)
+			wrapped := fmt.Errorf("获取 SHA-256 校验文件失败：%w", err)
+			s.failProgress(wrapped)
+			return ApplyResult{}, wrapped
 		}
 		if !strings.EqualFold(expectedSHA, actualSHA) {
-			return ApplyResult{}, fmt.Errorf("更新包 SHA-256 校验失败（期望 %s，实际 %s）", expectedSHA, actualSHA)
+			wrapped := fmt.Errorf("更新包 SHA-256 校验失败（期望 %s，实际 %s）", expectedSHA, actualSHA)
+			s.failProgress(wrapped)
+			return ApplyResult{}, wrapped
 		}
 	}
 
+	s.setProgress(true, "extracting", 88, info.AssetSize, info.AssetSize, "正在解压并校验 CPU 架构...")
 	newBinPath := filepath.Join(tmpDir, "sentry-gateway")
 	manifest, err := extractGatewayBinary(tarPath, newBinPath)
 	if err != nil {
-		return ApplyResult{}, fmt.Errorf("解压更新包失败：%w", err)
+		wrapped := fmt.Errorf("解压更新包失败：%w", err)
+		s.failProgress(wrapped)
+		return ApplyResult{}, wrapped
 	}
 	if err := s.validateTargetBinary(newBinPath, manifest); err != nil {
+		s.failProgress(err)
 		return ApplyResult{}, err
 	}
 
@@ -540,24 +616,32 @@ func (s *Service) validateTargetBinary(binPath string, manifest *packageManifest
 }
 
 func (s *Service) installBinaryAndRestart(ctx context.Context, newBinPath, source, toVer, assetName, shaHex, proxyUsed string) (ApplyResult, error) {
+	s.setProgress(true, "installing", 95, 0, 0, "正在备份旧版本并替换程序...")
 	if err := os.Chmod(newBinPath, 0o755); err != nil {
+		s.failProgress(err)
 		return ApplyResult{}, err
 	}
 	exePath, err := s.execPathFn()
 	if err != nil {
-		return ApplyResult{}, fmt.Errorf("无法定位当前程序路径：%w", err)
+		wrapped := fmt.Errorf("无法定位当前程序路径：%w", err)
+		s.failProgress(wrapped)
+		return ApplyResult{}, wrapped
 	}
 	exePath, _ = filepath.EvalSymlinks(exePath)
 	backupPath := exePath + ".prev"
 	stagedPath := exePath + ".new"
 
 	if err := copyFile(newBinPath, stagedPath, 0o755); err != nil {
-		return ApplyResult{}, fmt.Errorf("写入新版本程序失败：%w", err)
+		wrapped := fmt.Errorf("写入新版本程序失败：%w", err)
+		s.failProgress(wrapped)
+		return ApplyResult{}, wrapped
 	}
 	_ = copyFile(exePath, backupPath, 0o755)
 	if err := os.Rename(stagedPath, exePath); err != nil {
 		_ = os.Remove(stagedPath)
-		return ApplyResult{}, fmt.Errorf("替换可执行文件失败：%w", err)
+		wrapped := fmt.Errorf("替换可执行文件失败：%w", err)
+		s.failProgress(wrapped)
+		return ApplyResult{}, wrapped
 	}
 
 	verLabel := toVer
@@ -571,6 +655,8 @@ func (s *Service) installBinaryAndRestart(ctx context.Context, newBinPath, sourc
 	if s.logEvent != nil {
 		s.logEvent(ctx, "info", "system", fmt.Sprintf("已完成%s：v%s → %s（SHA256: %.12s），即将重启服务", srcLabel, s.currentVersion, verLabel, shaHex))
 	}
+
+	s.setProgress(true, "restarting", 100, 0, 0, fmt.Sprintf("已替换至 %s，正在重启网关服务...", verLabel))
 
 	if s.restartFn != nil {
 		go func() {
@@ -593,20 +679,20 @@ func (s *Service) installBinaryAndRestart(ctx context.Context, newBinPath, sourc
 	}, nil
 }
 
-func (s *Service) downloadAssetWithFallback(ctx context.Context, rawURL, proxyBase, dst string) (shaHex string, usedProxy string, err error) {
+func (s *Service) downloadAssetWithFallback(ctx context.Context, rawURL, proxyBase, dst string, hintSize int64) (shaHex string, usedProxy string, err error) {
 	if proxyBase != "" {
 		proxied := ApplyProxy(rawURL, proxyBase)
-		if sha, pErr := s.downloadWithSHA256(ctx, proxied, dst); pErr == nil {
+		if sha, pErr := s.downloadWithSHA256(ctx, proxied, dst, hintSize); pErr == nil {
 			return sha, proxyBase, nil
 		} else {
-			// Fallback to direct download if proxy failed.
-			if sha2, dErr := s.downloadWithSHA256(ctx, rawURL, dst); dErr == nil {
+			s.setProgress(true, "downloading", 12, 0, hintSize, "代理下载失败，正在尝试直连下载...")
+			if sha2, dErr := s.downloadWithSHA256(ctx, rawURL, dst, hintSize); dErr == nil {
 				return sha2, "", nil
 			}
 			return "", proxyBase, pErr
 		}
 	}
-	sha, err := s.downloadWithSHA256(ctx, rawURL, dst)
+	sha, err := s.downloadWithSHA256(ctx, rawURL, dst, hintSize)
 	return sha, "", err
 }
 
@@ -619,7 +705,35 @@ func (s *Service) fetchSHAWithFallback(ctx context.Context, rawURL, proxyBase st
 	return s.fetchExpectedSHA256(ctx, rawURL)
 }
 
-func (s *Service) downloadWithSHA256(ctx context.Context, targetURL, dst string) (string, error) {
+type progressWriter struct {
+	svc        *Service
+	total      int64
+	downloaded int64
+	lastReport time.Time
+}
+
+func (pw *progressWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	pw.downloaded += int64(n)
+	now := time.Now()
+	if now.Sub(pw.lastReport) >= 120*time.Millisecond || (pw.total > 0 && pw.downloaded >= pw.total) {
+		pw.lastReport = now
+		pct := 40
+		msg := fmt.Sprintf("正在下载更新包：%.2f MB", float64(pw.downloaded)/(1024*1024))
+		if pw.total > 0 {
+			ratio := float64(pw.downloaded) / float64(pw.total)
+			if ratio > 1 {
+				ratio = 1
+			}
+			pct = 10 + int(ratio*65) // 10% -> 75%
+			msg = fmt.Sprintf("正在下载更新包：%.2f / %.2f MB", float64(pw.downloaded)/(1024*1024), float64(pw.total)/(1024*1024))
+		}
+		pw.svc.setProgress(true, "downloading", pct, pw.downloaded, pw.total, msg)
+	}
+	return n, nil
+}
+
+func (s *Service) downloadWithSHA256(ctx context.Context, targetURL, dst string, hintSize int64) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return "", err
@@ -640,10 +754,16 @@ func (s *Service) downloadWithSHA256(ctx context.Context, targetURL, dst string)
 	}
 	defer out.Close()
 
+	total := res.ContentLength
+	if total <= 0 {
+		total = hintSize
+	}
+	pw := &progressWriter{svc: s, total: total}
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(out, h), res.Body); err != nil {
+	if _, err := io.Copy(io.MultiWriter(out, h, pw), res.Body); err != nil {
 		return "", err
 	}
+	s.setProgress(true, "downloading", 75, pw.downloaded, total, "更新包下载完成")
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 

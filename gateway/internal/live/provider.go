@@ -48,6 +48,9 @@ func (p *Provider) Capabilities(ctx context.Context) (domain.LiveCapabilities, e
 		}, nil
 	}
 
+	if cams == nil {
+		cams = []domain.CameraInfo{}
+	}
 	camIDs := make([]string, 0, len(cams))
 	for _, c := range cams {
 		camIDs = append(camIDs, c.ID)
