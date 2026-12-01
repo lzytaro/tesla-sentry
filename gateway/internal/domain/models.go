@@ -71,6 +71,12 @@ type VideoTelemetry struct {
 	Lights        *string    `json:"lights,omitempty"`
 }
 
+// TimedTelemetry binds a VideoTelemetry sample to its playback offset inside a clip.
+type TimedTelemetry struct {
+	OffsetSec float64        `json:"t"`
+	Telemetry VideoTelemetry `json:"data"`
+}
+
 // FieldCount returns how many non-nil telemetry fields are present.
 func (v *VideoTelemetry) FieldCount() int {
 	if v == nil {

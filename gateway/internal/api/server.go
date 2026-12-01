@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lzytaro/tesla-sentry/gateway/internal/auth"
@@ -24,6 +25,7 @@ import (
 	"github.com/lzytaro/tesla-sentry/gateway/internal/pairing"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/storage"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/tailscale"
+	"github.com/lzytaro/tesla-sentry/gateway/internal/telemetry"
 	"github.com/lzytaro/tesla-sentry/gateway/internal/updater"
 )
 
@@ -45,6 +47,15 @@ type Server struct {
 	tf      *storage.TFManager
 	gadget  *storage.GadgetManager
 	webFS   fs.FS
+
+	telMu    sync.Mutex
+	telCache map[string]cachedTimeline
+	telOrder []string
+}
+
+type cachedTimeline struct {
+	durationSec float64
+	timeline    []domain.TimedTelemetry
 }
 
 // SetNotifyService attaches the optional relay push notification service.
@@ -761,11 +772,67 @@ func (s *Server) handleClipTelemetry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "clip_failed", err.Error())
 		return
 	}
+
+	timeline, durSec := s.getOrParseTimeline(r.Context(), clip)
+	summary := clip.Telemetry
+	if (summary == nil || summary.FieldCount() == 0) && len(timeline) > 0 {
+		t0 := timeline[0].Telemetry
+		summary = &t0
+	}
+	if durSec <= 0 {
+		durSec = float64(clip.DurationSec)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"clip_id":       clip.ID,
-		"has_telemetry": clip.Telemetry != nil && clip.Telemetry.FieldCount() > 0,
-		"telemetry":     clip.Telemetry,
+		"has_telemetry": (summary != nil && summary.FieldCount() > 0) || len(timeline) > 0,
+		"duration_sec":  durSec,
+		"telemetry":     summary,
+		"timeline":      timeline,
 	})
+}
+
+func (s *Server) getOrParseTimeline(ctx context.Context, clip domain.Clip) ([]domain.TimedTelemetry, float64) {
+	s.telMu.Lock()
+	if s.telCache != nil {
+		if entry, ok := s.telCache[clip.ID]; ok {
+			s.telMu.Unlock()
+			return entry.timeline, entry.durationSec
+		}
+	}
+	s.telMu.Unlock()
+
+	var timeline []domain.TimedTelemetry
+	var durSec float64
+	if f, err := s.source.Open(ctx, clip.SourcePath); err == nil {
+		defer f.Close()
+		parser := telemetry.NewParser()
+		if tl, d, pErr := parser.ParseTimelineReadSeeker(f); pErr == nil {
+			timeline = tl
+			durSec = d
+		}
+	}
+	if timeline == nil {
+		timeline = []domain.TimedTelemetry{}
+	}
+	if len(timeline) == 0 && clip.Telemetry != nil && clip.Telemetry.FieldCount() > 0 {
+		timeline = []domain.TimedTelemetry{{OffsetSec: 0, Telemetry: *clip.Telemetry}}
+	}
+
+	s.telMu.Lock()
+	if s.telCache == nil {
+		s.telCache = make(map[string]cachedTimeline)
+	}
+	if _, exists := s.telCache[clip.ID]; !exists {
+		s.telOrder = append(s.telOrder, clip.ID)
+		if len(s.telOrder) > 12 {
+			evict := s.telOrder[0]
+			s.telOrder = s.telOrder[1:]
+			delete(s.telCache, evict)
+		}
+	}
+	s.telCache[clip.ID] = cachedTimeline{durationSec: durSec, timeline: timeline}
+	s.telMu.Unlock()
+	return timeline, durSec
 }
 
 func (s *Server) handleLiveCapabilities(w http.ResponseWriter, r *http.Request) {
