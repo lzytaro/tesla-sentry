@@ -91,6 +91,9 @@ func main() {
 
 	liveProv := live.NewProvider(store, cfg.WebRTCStreamURL)
 	updaterSvc := updater.NewService(cfg.GitHubRepo, api.AppVersion, logFn)
+	if err := updaterSvc.SetProxyURL(cfg.GitHubProxyURL); err != nil {
+		log.Printf("invalid github_proxy_url warning: %v", err)
+	}
 	notifySvc, err := notify.NewService(store.DB(), cfg.PushRelayURL, cfg.VehicleName, cfg.PushEnabled, logFn)
 	if err != nil {
 		log.Fatalf("init push notify: %v", err)

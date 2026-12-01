@@ -12,6 +12,7 @@
   "pair_ttl_sec": 600,
   "space_warn_pct": 85,
   "admin_default_user": "admin",
+  "github_proxy_url": "https://gh-proxy.com",
   "push_relay_url": "",
   "push_enabled": true
 }

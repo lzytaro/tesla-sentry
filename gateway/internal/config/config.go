@@ -31,6 +31,7 @@ type Config struct {
 	SpaceWarnPct     float64 `json:"space_warn_pct"`
 	WebRTCStreamURL      string  `json:"webrtc_stream_url,omitempty"`
 	GitHubRepo           string  `json:"github_repo,omitempty"`
+	GitHubProxyURL       string  `json:"github_proxy_url,omitempty"`
 	PushRelayURL         string  `json:"push_relay_url,omitempty"`
 	PushEnabled          bool    `json:"push_enabled"`
 	AdminDefaultUser     string  `json:"admin_default_user,omitempty"`
@@ -53,6 +54,7 @@ func Default() Config {
 		PairTTLSec:           600,
 		SpaceWarnPct:         85.0,
 		GitHubRepo:           "lzytaro/tesla-sentry",
+		GitHubProxyURL:       "https://gh-proxy.com",
 		PushRelayURL:         "",
 		PushEnabled:          true,
 		AdminDefaultUser:     "admin",

@@ -149,6 +149,8 @@ func (s *Server) buildMux(isAdminListener bool) http.Handler {
 		mux.Handle("GET /api/v1/system/version", adminOnly(s.handleSystemVersion))
 		mux.Handle("GET /api/v1/system/update/check", adminOnly(s.handleUpdateCheck))
 		mux.Handle("POST /api/v1/system/update/apply", adminOnly(s.handleUpdateApply))
+		mux.Handle("POST /api/v1/system/update/proxy", adminOnly(s.handleUpdateProxy))
+		mux.Handle("POST /api/v1/system/update/upload", adminOnly(s.handleUpdateUpload))
 		mux.Handle("GET /api/v1/admin/push/status", adminOnly(s.handlePushStatus))
 		mux.Handle("POST /api/v1/admin/push/toggle", adminOnly(s.handlePushToggle))
 		mux.Handle("POST /api/v1/admin/push/test", adminOnly(s.handlePushTest))
@@ -712,16 +714,42 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSystemVersion(w http.ResponseWriter, r *http.Request) {
 	repo := s.cfg.GitHubRepo
+	proxyURL := s.cfg.GitHubProxyURL
 	if s.updater != nil {
 		repo = s.updater.Repo()
+		proxyURL = s.updater.ProxyURL()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     AppVersion,
-		"arch":        runtime.GOOS + "/" + runtime.GOARCH,
-		"go_version":  runtime.Version(),
-		"config_dir":  "/etc/tesla-sentry",
-		"github_repo": repo,
-		"procd_ready": runtime.GOOS == "linux",
+		"version":          AppVersion,
+		"arch":             runtime.GOOS + "/" + runtime.GOARCH,
+		"go_version":       runtime.Version(),
+		"config_dir":       "/etc/tesla-sentry",
+		"data_dir":         s.cfg.DataDir,
+		"github_repo":      repo,
+		"github_proxy_url": proxyURL,
+		"procd_ready":      runtime.GOOS == "linux",
+	})
+}
+
+func (s *Server) handleUpdateProxy(w http.ResponseWriter, r *http.Request) {
+	if s.updater == nil {
+		writeError(w, http.StatusServiceUnavailable, "updater_unavailable", "更新服务未启用")
+		return
+	}
+	var req struct {
+		ProxyURL string `json:"proxy_url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体格式无效")
+		return
+	}
+	if err := s.updater.SetProxyURL(req.ProxyURL); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_proxy_url", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"github_proxy_url": s.updater.ProxyURL(),
 	})
 }
 
@@ -730,7 +758,9 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "updater_unavailable", "更新服务未启用")
 		return
 	}
-	info, err := s.updater.CheckLatest(r.Context())
+	q := r.URL.Query()
+	override := q.Has("proxy")
+	info, err := s.updater.CheckLatestWithProxy(r.Context(), q.Get("proxy"), override)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "update_check_failed", err.Error())
 		return
@@ -743,9 +773,47 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "updater_unavailable", "更新服务未启用")
 		return
 	}
-	res, err := s.updater.ApplyUpgrade(r.Context())
+	var req struct {
+		ProxyURL *string `json:"proxy_url"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	override := req.ProxyURL != nil
+	proxyVal := ""
+	if req.ProxyURL != nil {
+		proxyVal = *req.ProxyURL
+	}
+	res, err := s.updater.ApplyUpgradeWithProxy(r.Context(), proxyVal, override)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "update_apply_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleUpdateUpload(w http.ResponseWriter, r *http.Request) {
+	if s.updater == nil {
+		writeError(w, http.StatusServiceUnavailable, "updater_unavailable", "更新服务未启用")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, updater.MaxUploadBytes+(2<<20))
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_upload", "无法解析上传的升级包（请确认文件不超过 40MB）")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, header, err := r.FormFile("package")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing_package", "请选择要上传的升级包文件（.tar.gz 或 sentry-gateway）")
+		return
+	}
+	defer file.Close()
+
+	expectedSHA := strings.TrimSpace(r.FormValue("sha256"))
+	res, err := s.updater.ApplyUploadedPackage(r.Context(), header.Filename, file, expectedSHA)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "update_upload_failed", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

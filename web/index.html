@@ -155,6 +155,242 @@
     color: var(--text-2);
     line-height: 1.6;
   }
+
+  /* ==================== Settings Rows, Scrollable Logs & Modals ==================== */
+  .row-link {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 15px;
+    min-height: 54px;
+    font-size: 14.5px;
+    position: relative;
+    transition: background 0.12s ease;
+  }
+  .row-link:hover { background: rgba(0, 0, 0, 0.025); }
+  .row-link:active { background: rgba(0, 0, 0, 0.06); }
+  .row-link + .row-link::before {
+    content: "";
+    position: absolute;
+    left: 55px;
+    right: 0;
+    top: 0;
+    height: 1px;
+    background: var(--sep);
+  }
+  .row-lead {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .row-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    color: #ffffff;
+    flex-shrink: 0;
+  }
+  .row-icon.blue { background: var(--blue); }
+  .row-icon.green { background: var(--green); }
+  .row-icon.orange { background: var(--orange); }
+  .row-icon.slate { background: #636366; }
+  .row-trail {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-2);
+    font-size: 13.5px;
+    flex-shrink: 0;
+    max-width: 50%;
+  }
+  .row-trail .chev { color: #c7c7cc; flex-shrink: 0; }
+  .badge-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--blue-soft);
+    color: var(--blue);
+  }
+  .log-scroll {
+    max-height: 270px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding-right: 4px;
+  }
+  .log-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pill-switch {
+    display: inline-flex;
+    background: rgba(118, 118, 128, 0.12);
+    padding: 2px;
+    border-radius: 8px;
+    gap: 2px;
+  }
+  .pill-switch button {
+    border: 0;
+    background: transparent;
+    padding: 3px 9px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-2);
+  }
+  .pill-switch button.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
+  .release-scroll {
+    max-height: 160px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #f5f5f7;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .switch-wrap {
+    position: relative;
+    display: inline-block;
+    width: 46px;
+    height: 28px;
+    flex-shrink: 0;
+  }
+  .switch-wrap input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+  .switch-slider {
+    position: absolute;
+    inset: 0;
+    background: #d1d1d6;
+    border-radius: 999px;
+    transition: background 0.18s ease;
+    cursor: pointer;
+  }
+  .switch-slider::before {
+    content: "";
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    left: 2px;
+    top: 2px;
+    background: #ffffff;
+    border-radius: 50%;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+    transition: transform 0.18s ease;
+  }
+  .switch-wrap input:checked + .switch-slider { background: var(--green); }
+  .switch-wrap input:checked + .switch-slider::before { transform: translateX(18px); }
+
+  .upload-drop {
+    border: 1.5px dashed var(--border);
+    border-radius: 14px;
+    background: #fafafa;
+    padding: 18px 14px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .upload-drop:hover, .upload-drop.drag {
+    border-color: var(--blue);
+    background: var(--blue-soft);
+  }
+  .upload-drop strong { display: block; font-size: 14px; margin-bottom: 4px; }
+  .upload-drop span { display: block; font-size: 12px; color: var(--text-2); }
+
+  /* Responsive Sheet / Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 0;
+  }
+  .modal-sheet {
+    width: 100%;
+    max-height: 88dvh;
+    background: var(--bg);
+    border-radius: 20px 20px 0 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 -12px 42px rgba(0, 0, 0, 0.18);
+  }
+  .modal-grab {
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(60, 60, 67, 0.24);
+    margin: 8px auto 2px;
+    flex-shrink: 0;
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 16px 12px;
+    border-bottom: 1px solid var(--sep);
+    background: rgba(242, 242, 247, 0.92);
+    flex-shrink: 0;
+  }
+  .modal-head h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+  .modal-body {
+    padding: 16px 16px calc(22px + env(safe-area-inset-bottom));
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  @media (min-width: 640px) {
+    .modal-backdrop { align-items: center; padding: 24px; }
+    .modal-sheet {
+      max-width: 480px;
+      max-height: 84vh;
+      border-radius: 18px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.22);
+    }
+    .modal-sheet.wide { max-width: 640px; }
+    .modal-grab { display: none; }
+    .modal-head { padding: 15px 18px; }
+    .modal-body { padding: 18px; }
+  }
+  @media (min-width: 860px) {
+    .log-scroll { max-height: 340px; }
+  }
   .auth-err {
     display: none;
     background: var(--red-soft);
@@ -988,118 +1224,79 @@
           <div class="group" id="pairedList"></div>
         </section>
 
-        <!-- PANEL 5: MORE (LOGS + SECURITY + SYSTEM) -->
+        <!-- PANEL 5: MORE (APPLE SETTINGS HUB + SCROLLABLE LOGS + MODALS) -->
         <section class="panel" data-panel="more">
-          <div class="seg-control" role="tablist" aria-label="日志与系统子页面">
-            <button type="button" class="active" data-subtab="logs">日志诊断</button>
-            <button type="button" data-subtab="security">账号与系统</button>
+          <div class="section-kicker">服务与系统设置</div>
+          <div class="group">
+            <button type="button" class="row-link" data-open-modal="modalPush">
+              <span class="row-lead">
+                <span class="row-icon green" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                </span>
+                <span class="label">哨兵事件推送<span class="sub" id="morePushSub">管理订阅与发送测试通知</span></span>
+              </span>
+              <span class="row-trail">
+                <span id="morePushVal">--</span>
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </span>
+            </button>
+
+            <button type="button" class="row-link" data-open-modal="modalUpdate">
+              <span class="row-lead">
+                <span class="row-icon blue" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                </span>
+                <span class="label">软件更新<span class="sub">在线更新（gh-proxy 加速）或手动上传包</span></span>
+              </span>
+              <span class="row-trail">
+                <span id="moreVerVal">--</span>
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </span>
+            </button>
+
+            <button type="button" class="row-link" data-open-modal="modalPassword">
+              <span class="row-lead">
+                <span class="row-icon orange" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </span>
+                <span class="label">管理员密码<span class="sub">修改后台登录密码</span></span>
+              </span>
+              <span class="row-trail">
+                <span id="moreUserVal">admin</span>
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </span>
+            </button>
+
+            <button type="button" class="row-link" data-open-modal="modalAbout">
+              <span class="row-lead">
+                <span class="row-icon slate" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                </span>
+                <span class="label">关于本机<span class="sub">运行架构、持久化目录与守护状态</span></span>
+              </span>
+              <span class="row-trail">
+                <span id="moreArchVal">--</span>
+                <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </span>
+            </button>
           </div>
 
-          <div id="subtabLogs" style="display:flex;flex-direction:column;gap:14px;">
-            <div class="log-card">
-              <div class="log-head">
-                <span>运行与诊断日志</span>
-                <button type="button" class="link-btn" id="copyDiagFull">复制诊断包</button>
+          <div class="log-card">
+            <div class="log-head">
+              <span>运行与诊断日志</span>
+              <div class="log-head-actions">
+                <div class="pill-switch" role="tablist" aria-label="日志级别筛选">
+                  <button type="button" class="active" data-log-filter="all">全部</button>
+                  <button type="button" data-log-filter="warn">告警</button>
+                </div>
+                <button type="button" class="link-btn" id="copyDiagFull">复制</button>
+                <button type="button" class="link-btn" data-open-modal="modalLogs">放大</button>
               </div>
-              <div id="fullLogs"></div>
             </div>
+            <div class="log-scroll" id="fullLogs"></div>
           </div>
 
-          <div id="subtabSecurity" hidden style="display:flex;flex-direction:column;gap:14px;">
-            <div class="section-kicker">哨兵事件推送</div>
-            <div class="group">
-              <div class="row">
-                <span class="label">推送状态</span>
-                <span class="val" id="pushEnabledState">--</span>
-              </div>
-              <div class="row">
-                <span class="label">已订阅手机</span>
-                <span class="val" id="pushActiveCount">0 台</span>
-              </div>
-              <div class="row">
-                <span class="label">中继服务</span>
-                <span class="val muted" id="pushRelayUrl">由已配对 App 自动下发</span>
-              </div>
-              <div class="row">
-                <span class="label">最近推送</span>
-                <span class="val muted" id="pushLastAt">暂无记录</span>
-              </div>
-              <div class="row" id="pushLastErrRow" hidden>
-                <span class="label">最近错误</span>
-                <span class="val" style="color:var(--red);" id="pushLastErr">--</span>
-              </div>
-            </div>
-            <div class="action-stack two-col">
-              <button type="button" class="btn-secondary btn-full" id="togglePushBtn">暂停哨兵推送</button>
-              <button type="button" class="btn-primary btn-full" id="testPushBtn">发送测试通知</button>
-            </div>
-
-            <div class="section-kicker">修改管理员密码</div>
-            <div class="group">
-              <form class="inline-form" id="settingsPwdForm">
-                <div class="auth-err" id="settingsPwdErr" role="alert"></div>
-                <div class="field">
-                  <label for="spOld">当前密码</label>
-                  <input id="spOld" type="password" autocomplete="current-password" required />
-                </div>
-                <div class="field">
-                  <label for="spNew">新密码（至少 8 位）</label>
-                  <input id="spNew" type="password" autocomplete="new-password" minlength="8" required />
-                </div>
-                <div class="field">
-                  <label for="spConfirm">确认新密码</label>
-                  <input id="spConfirm" type="password" autocomplete="new-password" minlength="8" required />
-                </div>
-                <button type="submit" class="btn-primary btn-full">更新管理员密码</button>
-              </form>
-            </div>
-
-            <div class="section-kicker">系统与在线升级</div>
-            <div class="group">
-              <div class="row">
-                <span class="label">当前管理员</span>
-                <span class="val" id="sysUser">admin</span>
-              </div>
-              <div class="row">
-                <span class="label">软件版本</span>
-                <span class="val" id="sysVer">--</span>
-              </div>
-              <div class="row">
-                <span class="label">GitHub 仓库</span>
-                <span class="val muted" id="sysRepo">lzytaro/tesla-sentry</span>
-              </div>
-              <div class="row">
-                <span class="label">最新版本</span>
-                <span class="val muted" id="sysLatestVer">未检查</span>
-              </div>
-              <div class="row">
-                <span class="label">运行架构</span>
-                <span class="val muted" id="sysArch">--</span>
-              </div>
-              <div class="row">
-                <span class="label">配置目录</span>
-                <span class="val muted" id="sysConfigDir">/etc/tesla-sentry</span>
-              </div>
-              <div class="row">
-                <span class="label">OpenWrt 守护</span>
-                <span class="val" id="sysProcd">--</span>
-              </div>
-            </div>
-
-            <div class="action-stack two-col">
-              <button type="button" class="btn-secondary btn-full" id="checkUpdateBtn">从 GitHub 检查更新</button>
-              <button type="button" class="btn-primary btn-full" id="applyUpdateBtn" hidden>下载并一键升级</button>
-            </div>
-            <div class="log-card" id="releaseNotesBox" hidden>
-              <div class="log-head">
-                <span id="releaseNotesTitle">新版本说明</span>
-                <a id="releaseNotesLink" class="link-btn" href="#" target="_blank" rel="noopener" style="text-decoration:none;">GitHub 详情</a>
-              </div>
-              <div id="releaseNotesBody" class="sub" style="white-space:pre-wrap;color:var(--text);"></div>
-            </div>
-
-            <button type="button" class="btn-danger btn-full" style="min-height:46px;border-radius:14px;" id="mobileLogoutBtn">退出登录</button>
-          </div>
+          <button type="button" class="btn-danger btn-full" style="min-height:46px;border-radius:14px;" id="mobileLogoutBtn">退出登录</button>
         </section>
       </main>
     </div>
@@ -1130,6 +1327,229 @@
   </nav>
 </div>
 
+<!-- ==================== MODALS (SHEET ON MOBILE / CENTERED ON DESKTOP) ==================== -->
+<!-- 1. Push Notification Modal -->
+<div class="modal-backdrop" id="modalPush" hidden>
+  <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modalPushTitle">
+    <div class="modal-grab"></div>
+    <div class="modal-head">
+      <h2 id="modalPushTitle">哨兵事件推送</h2>
+      <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="group">
+        <div class="row">
+          <span class="label">推送状态</span>
+          <span class="val" id="pushEnabledState">--</span>
+        </div>
+        <div class="row">
+          <span class="label">已订阅手机</span>
+          <span class="val" id="pushActiveCount">0 台</span>
+        </div>
+        <div class="row">
+          <span class="label">中继服务</span>
+          <span class="val muted" id="pushRelayUrl">由已配对 App 自动下发</span>
+        </div>
+        <div class="row">
+          <span class="label">最近推送</span>
+          <span class="val muted" id="pushLastAt">暂无记录</span>
+        </div>
+        <div class="row" id="pushLastErrRow" hidden>
+          <span class="label">最近错误</span>
+          <span class="val" style="color:var(--red);" id="pushLastErr">--</span>
+        </div>
+      </div>
+      <div class="action-stack two-col">
+        <button type="button" class="btn-secondary btn-full" id="togglePushBtn">暂停哨兵推送</button>
+        <button type="button" class="btn-primary btn-full" id="testPushBtn">发送测试通知</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 2. Software Update Modal (Online via gh-proxy.com + Manual Package Upload) -->
+<div class="modal-backdrop" id="modalUpdate" hidden>
+  <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modalUpdateTitle">
+    <div class="modal-grab"></div>
+    <div class="modal-head">
+      <h2 id="modalUpdateTitle">软件更新</h2>
+      <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="seg-control" role="tablist" aria-label="更新方式">
+        <button type="button" class="active" data-update-tab="online">在线更新</button>
+        <button type="button" data-update-tab="upload">手动上传包</button>
+      </div>
+
+      <!-- Online Update Tab -->
+      <div id="updateTabOnline" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="group">
+          <div class="row">
+            <span class="label">当前版本</span>
+            <span class="val" id="sysVer">--</span>
+          </div>
+          <div class="row">
+            <span class="label">最新版本</span>
+            <span class="val muted" id="sysLatestVer">未检查</span>
+          </div>
+          <div class="row">
+            <span class="label">使用 gh-proxy.com 代理<span class="sub">国内网络推荐开启，避免 GitHub 下载超时</span></span>
+            <label class="switch-wrap">
+              <input type="checkbox" id="proxyToggle" checked />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+          <div class="row row-stack" id="proxyInputRow">
+            <label for="proxyUrlInput" class="label" style="font-size:13px;">代理地址前缀</label>
+            <div style="display:flex;gap:8px;width:100%;">
+              <input id="proxyUrlInput" type="url" value="https://gh-proxy.com" placeholder="https://gh-proxy.com" style="flex:1;min-height:40px;padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:#fafafa;font-size:14px;" />
+              <button type="button" class="btn-secondary btn-sm" id="saveProxyBtn">保存</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-stack two-col">
+          <button type="button" class="btn-secondary btn-full" id="checkUpdateBtn">检查新版本</button>
+          <button type="button" class="btn-primary btn-full" id="applyUpdateBtn" hidden>下载并一键升级</button>
+        </div>
+
+        <div class="log-card" id="releaseNotesBox" hidden>
+          <div class="log-head">
+            <span id="releaseNotesTitle">新版本说明</span>
+            <a id="releaseNotesLink" class="link-btn" href="#" target="_blank" rel="noopener" style="text-decoration:none;">GitHub 详情</a>
+          </div>
+          <div id="releaseNotesBody" class="release-scroll"></div>
+        </div>
+      </div>
+
+      <!-- Manual Upload Tab -->
+      <form id="updateTabUpload" hidden style="display:flex;flex-direction:column;gap:12px;">
+        <div class="auth-err" id="uploadErr" role="alert"></div>
+        <input type="file" id="uploadPkgInput" accept=".gz,.tgz,application/gzip,application/x-gzip,*" hidden />
+        <label for="uploadPkgInput" class="upload-drop" id="uploadDropZone">
+          <strong id="uploadFileName">点击选择升级包文件</strong>
+          <span id="uploadFileMeta">支持官方 .tar.gz 升级包或 Linux sentry-gateway 二进制（最大 40MB）</span>
+        </label>
+        <div class="group">
+          <div class="inline-form">
+            <div class="field">
+              <label for="uploadShaInput">SHA-256 校验值（可选，留空跳过校验）</label>
+              <input id="uploadShaInput" type="text" placeholder="粘贴 .sha256 中的 64 位哈希值" autocomplete="off" />
+            </div>
+            <button type="submit" class="btn-primary btn-full" id="uploadSubmitBtn">上传并立即升级</button>
+          </div>
+        </div>
+        <div class="sub" style="padding:0 4px;line-height:1.5;">
+          升级前会自动校验文件架构（<code>linux/arm64</code> / <code>linux/arm</code>）并保留旧版本备份，配置文件与密码不会丢失。
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- 3. Change Admin Password Modal -->
+<div class="modal-backdrop" id="modalPassword" hidden>
+  <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modalPasswordTitle">
+    <div class="modal-grab"></div>
+    <div class="modal-head">
+      <h2 id="modalPasswordTitle">修改管理员密码</h2>
+      <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="group">
+        <form class="inline-form" id="settingsPwdForm">
+          <div class="auth-err" id="settingsPwdErr" role="alert"></div>
+          <div class="field">
+            <label for="spOld">当前密码</label>
+            <input id="spOld" type="password" autocomplete="current-password" required />
+          </div>
+          <div class="field">
+            <label for="spNew">新密码（至少 8 位）</label>
+            <input id="spNew" type="password" autocomplete="new-password" minlength="8" required />
+          </div>
+          <div class="field">
+            <label for="spConfirm">确认新密码</label>
+            <input id="spConfirm" type="password" autocomplete="new-password" minlength="8" required />
+          </div>
+          <button type="submit" class="btn-primary btn-full">更新管理员密码</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 4. About Device Modal -->
+<div class="modal-backdrop" id="modalAbout" hidden>
+  <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modalAboutTitle">
+    <div class="modal-grab"></div>
+    <div class="modal-head">
+      <h2 id="modalAboutTitle">关于本机</h2>
+      <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="group">
+        <div class="row">
+          <span class="label">当前管理员</span>
+          <span class="val" id="sysUser">admin</span>
+        </div>
+        <div class="row">
+          <span class="label">软件版本</span>
+          <span class="val" id="aboutVer">--</span>
+        </div>
+        <div class="row">
+          <span class="label">运行架构</span>
+          <span class="val muted" id="sysArch">--</span>
+        </div>
+        <div class="row">
+          <span class="label">GitHub 仓库</span>
+          <span class="val muted" id="sysRepo">lzytaro/tesla-sentry</span>
+        </div>
+        <div class="row">
+          <span class="label">配置目录</span>
+          <span class="val muted" id="sysConfigDir">/etc/tesla-sentry</span>
+        </div>
+        <div class="row">
+          <span class="label">持久化数据目录</span>
+          <span class="val muted" id="sysDataDir">--</span>
+        </div>
+        <div class="row">
+          <span class="label">OpenWrt 守护</span>
+          <span class="val" id="sysProcd">--</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 5. Expanded Logs Modal -->
+<div class="modal-backdrop" id="modalLogs" hidden>
+  <div class="modal-sheet wide" role="dialog" aria-modal="true" aria-labelledby="modalLogsTitle">
+    <div class="modal-grab"></div>
+    <div class="modal-head">
+      <h2 id="modalLogsTitle">完整运行日志</h2>
+      <div class="log-head-actions">
+        <button type="button" class="link-btn" id="copyDiagModal">复制诊断包</button>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="log-card" style="padding:12px 14px;">
+        <div class="log-scroll" id="modalLogsList" style="max-height:60dvh;"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -1144,7 +1564,8 @@
 
   let state = {
     tab: 'overview',
-    subtab: 'logs',
+    logFilter: 'all',
+    updateTab: 'online',
     username: 'admin',
     device: null,
     storage: null,
@@ -1153,6 +1574,8 @@
     push: null,
     tf: null,
     tfFormatTarget: null,
+    ver: null,
+    uploadFile: null,
     logs: [],
     devices: [],
     currentPairCode: '',
@@ -1160,6 +1583,31 @@
     pairExpiresAt: null,
     lockoutUntil: 0
   };
+
+  function openModal(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.hidden = false;
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeAllModals() {
+    document.querySelectorAll('.modal-backdrop').forEach(m => { m.hidden = true; });
+    document.body.style.overflow = '';
+  }
+
+  function setUpdateTab(tab) {
+    state.updateTab = tab;
+    document.querySelectorAll('[data-update-tab]').forEach(b => b.classList.toggle('active', b.dataset.updateTab === tab));
+    document.getElementById('updateTabOnline').hidden = tab !== 'online';
+    document.getElementById('updateTabUpload').hidden = tab !== 'upload';
+  }
+
+  function currentProxyParam() {
+    const enabled = document.getElementById('proxyToggle').checked;
+    if (!enabled) return '';
+    return (document.getElementById('proxyUrlInput').value || '').trim();
+  }
 
   let toastTimer = null;
   function toast(msg) {
@@ -1218,11 +1666,23 @@
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
-  function setSubtab(sub) {
-    state.subtab = sub;
-    document.querySelectorAll('[data-subtab]').forEach(b => b.classList.toggle('active', b.dataset.subtab === sub));
-    document.getElementById('subtabLogs').hidden = sub !== 'logs';
-    document.getElementById('subtabSecurity').hidden = sub !== 'security';
+  function setLogFilter(filter) {
+    state.logFilter = filter;
+    document.querySelectorAll('[data-log-filter]').forEach(b => b.classList.toggle('active', b.dataset.logFilter === filter));
+    renderLogs();
+  }
+
+  function renderLogs() {
+    const logs = state.logs || [];
+    const filtered = state.logFilter === 'warn'
+      ? logs.filter(l => l.level === 'warn' || l.level === 'error')
+      : logs;
+    const logHTML = (items, emptyText) => items.length
+      ? items.map(l => `<div class="log-item"><time>${formatTime(l.timestamp)}</time><span class="lvl-${escHTML(l.level)}">${escHTML(l.message)}</span></div>`).join('')
+      : `<div class="sub">${emptyText}</div>`;
+    document.getElementById('ovLogs').innerHTML = logHTML(logs.slice(0, 4), '暂无诊断记录');
+    document.getElementById('fullLogs').innerHTML = logHTML(filtered, state.logFilter === 'warn' ? '暂无告警或错误记录' : '暂无诊断记录');
+    document.getElementById('modalLogsList').innerHTML = logHTML(logs, '暂无诊断记录');
   }
 
   function renderQRImage(dataUrl) {
@@ -1244,6 +1704,7 @@
       document.getElementById('footAddr').textContent = device.tailnet_ip || device.local_addr || '--';
     }
     document.getElementById('sysUser').textContent = state.username || 'admin';
+    document.getElementById('moreUserVal').textContent = state.username || 'admin';
 
     const tsOnline = !!(tailscale && tailscale.connected);
     const topDot = document.getElementById('topDot');
@@ -1338,13 +1799,15 @@
       const toggleBtn = document.getElementById('togglePushBtn');
       toggleBtn.textContent = p.enabled ? '暂停哨兵推送' : '开启哨兵推送';
       document.getElementById('testPushBtn').disabled = !(p.active_count > 0);
+      document.getElementById('morePushVal').innerHTML = p.enabled
+        ? `<span class="dot"></span>${p.active_count || 0} 台`
+        : `<span class="dot warn"></span>已暂停`;
+      document.getElementById('morePushSub').textContent = p.last_error
+        ? `最近异常：${p.last_error}`
+        : (p.active_count > 0 ? `已开启 · ${p.active_count} 台手机订阅` : '尚未绑定手机推送');
     }
 
-    const logHTML = (items) => items.length
-      ? items.map(l => `<div class="log-item"><time>${formatTime(l.timestamp)}</time><span class="lvl-${l.level}">${l.message}</span></div>`).join('')
-      : `<div class="sub">暂无诊断记录</div>`;
-    document.getElementById('ovLogs').innerHTML = logHTML(logs.slice(0, 4));
-    document.getElementById('fullLogs').innerHTML = logHTML(logs);
+    renderLogs();
 
     const pairedHost = document.getElementById('pairedList');
     renderTFSection();
@@ -1475,13 +1938,27 @@
       state.logs = diag.logs || [];
       state.devices = paired.devices || [];
 
+      state.ver = ver;
       document.getElementById('sysVer').textContent = `v${ver.version}`;
+      document.getElementById('aboutVer').textContent = `v${ver.version}`;
+      document.getElementById('moreVerVal').textContent = `v${ver.version}`;
       document.getElementById('sysRepo').textContent = ver.github_repo || 'lzytaro/tesla-sentry';
       document.getElementById('sysArch').textContent = ver.arch;
+      document.getElementById('moreArchVal').textContent = ver.arch;
       document.getElementById('sysConfigDir').textContent = ver.config_dir || '/etc/tesla-sentry';
+      document.getElementById('sysDataDir').textContent = ver.data_dir || '/etc/tesla-sentry/data';
       document.getElementById('sysProcd').innerHTML = ver.procd_ready
         ? `<span class="dot"></span>运行中`
         : `<span class="dot warn"></span>开发模式`;
+
+      const proxyVal = ver.github_proxy_url || '';
+      const proxyToggle = document.getElementById('proxyToggle');
+      const proxyInput = document.getElementById('proxyUrlInput');
+      if (!proxyInput.dataset.touched) {
+        proxyToggle.checked = !!proxyVal;
+        proxyInput.value = proxyVal || 'https://gh-proxy.com';
+        document.getElementById('proxyInputRow').hidden = !proxyToggle.checked;
+      }
 
       renderApp();
     } catch (e) {
@@ -1640,6 +2117,7 @@
       document.getElementById('spOld').value = '';
       document.getElementById('spNew').value = '';
       document.getElementById('spConfirm').value = '';
+      closeAllModals();
       toast('管理员密码已更新');
     } catch (err) {
       errEl.textContent = err.message;
@@ -1647,9 +2125,20 @@
     }
   });
 
-  // ==================== Navigation & Actions ====================
+  // ==================== Navigation, Modals & Actions ====================
   document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
-  document.querySelectorAll('[data-subtab]').forEach(b => b.addEventListener('click', () => setSubtab(b.dataset.subtab)));
+  document.querySelectorAll('[data-log-filter]').forEach(b => b.addEventListener('click', () => setLogFilter(b.dataset.logFilter)));
+  document.querySelectorAll('[data-update-tab]').forEach(b => b.addEventListener('click', () => setUpdateTab(b.dataset.updateTab)));
+  document.querySelectorAll('[data-open-modal]').forEach(b => b.addEventListener('click', () => openModal(b.dataset.openModal)));
+  document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeAllModals));
+  document.querySelectorAll('.modal-backdrop').forEach(bg => {
+    bg.addEventListener('click', (e) => {
+      if (e.target === bg) closeAllModals();
+    });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAllModals();
+  });
   document.getElementById('refreshBtn').addEventListener('click', loadAll);
   document.getElementById('topPairBtn').addEventListener('click', () => { setTab('pairing'); createPairingCode(); });
   document.getElementById('genPairBtn').addEventListener('click', createPairingCode);
@@ -1745,6 +2234,7 @@
   }
   document.getElementById('copyDiagOverview').addEventListener('click', copyDiag);
   document.getElementById('copyDiagFull').addEventListener('click', copyDiag);
+  document.getElementById('copyDiagModal').addEventListener('click', copyDiag);
 
   document.getElementById('scanBtn').addEventListener('click', async () => {
     try { await api('/api/v1/storage/scan', { method: 'POST' }); toast('增量扫描完成'); await loadAll(); }
@@ -1815,6 +2305,37 @@
       btn.textContent = '确认格式化并初始化';
     }
   });
+  document.getElementById('proxyToggle').addEventListener('change', async (e) => {
+    const input = document.getElementById('proxyUrlInput');
+    input.dataset.touched = '1';
+    document.getElementById('proxyInputRow').hidden = !e.target.checked;
+    try {
+      await api('/api/v1/system/update/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proxy_url: currentProxyParam() })
+      });
+      toast(e.target.checked ? '已开启 GitHub 代理加速' : '已切换为直连 GitHub');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  document.getElementById('saveProxyBtn').addEventListener('click', async () => {
+    const input = document.getElementById('proxyUrlInput');
+    input.dataset.touched = '1';
+    try {
+      const res = await api('/api/v1/system/update/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proxy_url: currentProxyParam() })
+      });
+      toast(res.github_proxy_url ? `已保存代理：${res.github_proxy_url}` : '已切换为直连');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
   document.getElementById('checkUpdateBtn').addEventListener('click', async () => {
     const btn = document.getElementById('checkUpdateBtn');
     const applyBtn = document.getElementById('applyUpdateBtn');
@@ -1823,9 +2344,12 @@
     btn.disabled = true;
     btn.textContent = '正在检查...';
     try {
-      const info = await api('/api/v1/system/update/check');
+      const proxy = currentProxyParam();
+      const info = await api(`/api/v1/system/update/check?proxy=${encodeURIComponent(proxy)}`);
+      const viaHint = info.via_proxy ? ' · 代理加速' : '';
       if (info.has_update) {
-        latestEl.innerHTML = `<span class="dot" style="background:var(--blue)"></span><span style="color:var(--blue)">v${info.latest_version}（有更新）</span>`;
+        latestEl.innerHTML = `<span class="dot" style="background:var(--blue)"></span><span style="color:var(--blue)">v${escHTML(info.latest_version)}${viaHint}</span>`;
+        document.getElementById('moreVerVal').innerHTML = `<span class="badge-pill">v${escHTML(info.latest_version)} 新版本</span>`;
         applyBtn.hidden = !info.can_apply;
         applyBtn.textContent = `升级至 v${info.latest_version}`;
         if (info.release_url || info.release_notes) {
@@ -1836,7 +2360,7 @@
         }
         toast(info.can_apply ? `发现新版本 v${info.latest_version}` : `发现 v${info.latest_version}，但未找到 ${info.target_arch} 安装包`);
       } else {
-        latestEl.innerHTML = `<span class="dot"></span>v${info.latest_version}（已是最新）`;
+        latestEl.innerHTML = `<span class="dot"></span>v${escHTML(info.latest_version)}（已是最新）`;
         applyBtn.hidden = true;
         notesBox.hidden = true;
         toast('当前已是最新版本');
@@ -1845,23 +2369,86 @@
       toast('检查更新失败：' + e.message);
     } finally {
       btn.disabled = false;
-      btn.textContent = '从 GitHub 检查更新';
+      btn.textContent = '检查新版本';
     }
   });
 
   document.getElementById('applyUpdateBtn').addEventListener('click', async () => {
-    if (!window.confirm('确认从 GitHub 下载新版本、校验 SHA-256 并自动重启服务？配置文件会被保留。')) return;
+    const proxy = currentProxyParam();
+    const channel = proxy ? `通过 ${proxy} 代理下载` : '直接从 GitHub 下载';
+    if (!window.confirm(`确认${channel}新版本、校验 SHA-256 并自动重启服务？配置文件与密码会被保留。`)) return;
     const btn = document.getElementById('applyUpdateBtn');
     btn.disabled = true;
     btn.textContent = '正在下载并校验...';
     try {
-      const res = await api('/api/v1/system/update/apply', { method: 'POST' });
+      const res = await api('/api/v1/system/update/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proxy_url: proxy })
+      });
       toast(res.message || '升级成功，服务正在重启...');
       setTimeout(() => window.location.reload(), 4500);
     } catch (e) {
       toast('升级失败：' + e.message);
       btn.disabled = false;
       btn.textContent = '重新尝试升级';
+    }
+  });
+
+  function setSelectedUploadFile(file) {
+    state.uploadFile = file || null;
+    document.getElementById('uploadErr').classList.remove('show');
+    if (file) {
+      document.getElementById('uploadFileName').textContent = file.name;
+      document.getElementById('uploadFileMeta').textContent = `已选择 · ${(file.size / (1024 * 1024)).toFixed(2)} MB`;
+    } else {
+      document.getElementById('uploadFileName').textContent = '点击选择升级包文件';
+      document.getElementById('uploadFileMeta').textContent = '支持官方 .tar.gz 升级包或 Linux sentry-gateway 二进制（最大 40MB）';
+    }
+  }
+
+  document.getElementById('uploadPkgInput').addEventListener('change', (e) => {
+    setSelectedUploadFile(e.target.files && e.target.files[0]);
+  });
+
+  const dropZone = document.getElementById('uploadDropZone');
+  dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag'); });
+  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag'));
+  dropZone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropZone.classList.remove('drag');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+      setSelectedUploadFile(e.dataTransfer.files[0]);
+    }
+  });
+
+  document.getElementById('updateTabUpload').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('uploadErr');
+    errEl.classList.remove('show');
+    if (!state.uploadFile) {
+      errEl.textContent = '请先选择要上传的升级包文件';
+      errEl.classList.add('show');
+      return;
+    }
+    if (!window.confirm(`确认上传 ${state.uploadFile.name} 并替换当前网关程序？旧版本会自动备份。`)) return;
+
+    const btn = document.getElementById('uploadSubmitBtn');
+    btn.disabled = true;
+    btn.textContent = '正在上传并校验架构...';
+    try {
+      const fd = new FormData();
+      fd.append('package', state.uploadFile);
+      const sha = document.getElementById('uploadShaInput').value.trim();
+      if (sha) fd.append('sha256', sha);
+      const res = await api('/api/v1/system/update/upload', { method: 'POST', body: fd });
+      toast(res.message || '上传升级成功，服务正在重启...');
+      setTimeout(() => window.location.reload(), 4500);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.add('show');
+      btn.disabled = false;
+      btn.textContent = '上传并立即升级';
     }
   });
 
