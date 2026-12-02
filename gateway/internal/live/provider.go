@@ -69,18 +69,40 @@ func (p *Provider) Capabilities(ctx context.Context) (domain.LiveCapabilities, e
 		}, nil
 	}
 
-	// Tier 2: Near-realtime rolling clips (latest settled MP4 segments per camera, ~10-30s lag).
+	// Tier 2: Near-realtime rolling clips (latest settled MP4 segments per camera).
 	latest, err := p.store.LatestClipByCamera(ctx)
 	if err == nil && len(latest) > 0 {
+		var newestTime time.Time
+		for _, c := range latest {
+			t := c.EndAt
+			if t.IsZero() {
+				t = c.StartAt
+			}
+			if t.After(newestTime) {
+				newestTime = t
+			}
+		}
+		lagSec := 0
+		if !newestTime.IsZero() {
+			if diff := int(time.Since(newestTime).Seconds()); diff > 0 {
+				lagSec = diff
+			}
+		}
+		latencyClass := "near_realtime"
+		reason := fmt.Sprintf("近实时回放，延迟约 %d 秒", lagSec)
+		if lagSec >= 300 {
+			latencyClass = "idle"
+			reason = "车辆暂无新录像，当前展示最近一次录制片段"
+		}
 		return domain.LiveCapabilities{
 			Supported:       true,
 			Cameras:         cams,
 			CameraIDs:       camIDs,
 			Mode:            domain.LiveModeRollingClip,
-			LatencyClass:    "near_realtime",
-			EstimatedLagSec: 18,
+			LatencyClass:    latencyClass,
+			EstimatedLagSec: lagSec,
 			Codecs:          []string{"h264"},
-			Reason:          "近实时回放，延迟约 18 秒",
+			Reason:          reason,
 		}, nil
 	}
 
