@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -139,7 +141,15 @@ func (s *LocalDirSource) Scan(ctx context.Context) ([]MediaFile, error) {
 
 	now := time.Now()
 	eventMetaCache := map[string]*TeslaEventJSON{}
-	var results []MediaFile
+
+	type rawScanEntry struct {
+		path   string
+		rel    string
+		info   fs.FileInfo
+		parsed ParsedClipMeta
+		evMeta *TeslaEventJSON
+	}
+	var rawEntries []rawScanEntry
 
 	err = filepath.WalkDir(tcDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if ctx.Err() != nil {
@@ -176,8 +186,51 @@ func (s *LocalDirSource) Scan(ctx context.Context) ([]MediaFile, error) {
 		if err != nil {
 			return nil
 		}
-		if parsed.StartAt.IsZero() {
-			parsed.StartAt = info.ModTime()
+		rawEntries = append(rawEntries, rawScanEntry{
+			path:   path,
+			rel:    rel,
+			info:   info,
+			parsed: parsed,
+			evMeta: evMeta,
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Infer the Tesla vehicle's local timezone offset from filename wall-clock vs filesystem UTC ModTime
+	// (with GPS longitude fallback). Essential on OpenWrt routers where /etc/localtime is absent and
+	// Go's time.Local defaults to UTC even when the car records in Asia/Shanghai (+08:00), etc.
+	carLoc := inferCarTimezone(func() []tzSample {
+		samples := make([]tzSample, 0, len(rawEntries))
+		for _, e := range rawEntries {
+			var lonStr string
+			if e.evMeta != nil {
+				lonStr = e.evMeta.EstLon
+			}
+			samples = append(samples, tzSample{
+				hasWallTime: e.parsed.HasWallTime,
+				wallClock:   e.parsed.WallClock,
+				modTimeUTC:  e.info.ModTime().UTC(),
+				estLon:      lonStr,
+			})
+		}
+		return samples
+	}())
+
+	results := make([]MediaFile, 0, len(rawEntries))
+	for _, e := range rawEntries {
+		parsed := e.parsed
+		if parsed.HasWallTime {
+			wc := parsed.WallClock
+			parsed.StartAt = time.Date(
+				wc.Year(), wc.Month(), wc.Day(),
+				wc.Hour(), wc.Minute(), wc.Second(), 0,
+				carLoc,
+			).UTC()
+		} else if parsed.StartAt.IsZero() {
+			parsed.StartAt = e.info.ModTime().UTC()
 		}
 
 		status := domain.ClipStatusReady
@@ -185,10 +238,10 @@ func (s *LocalDirSource) Scan(ctx context.Context) ([]MediaFile, error) {
 		encrypted := false
 
 		// Skip currently-writing files (0 bytes or modified within settle window).
-		if info.Size() == 0 || (s.settleWindow > 0 && now.Sub(info.ModTime()) < s.settleWindow) {
+		if e.info.Size() == 0 || (s.settleWindow > 0 && now.Sub(e.info.ModTime()) < s.settleWindow) {
 			status = domain.ClipStatusWriting
 		} else {
-			detectedCodec, isEnc, validMP4 := inspectMP4Header(path)
+			detectedCodec, isEnc, validMP4 := inspectMP4Header(e.path)
 			if !validMP4 {
 				status = domain.ClipStatusUnsupported
 				codec = "unknown"
@@ -203,7 +256,7 @@ func (s *LocalDirSource) Scan(ctx context.Context) ([]MediaFile, error) {
 
 		durSec := 60
 		endAt := parsed.StartAt.Add(time.Duration(durSec) * time.Second)
-		id := stableClipID(filepath.ToSlash(rel))
+		id := stableClipID(filepath.ToSlash(e.rel))
 
 		results = append(results, MediaFile{
 			ID:            id,
@@ -213,10 +266,10 @@ func (s *LocalDirSource) Scan(ctx context.Context) ([]MediaFile, error) {
 			StartAt:       parsed.StartAt,
 			EndAt:         endAt,
 			DurationSec:   durSec,
-			SourcePath:    path,
-			RelPath:       filepath.ToSlash(rel),
-			Size:          info.Size(),
-			ModTime:       info.ModTime().UTC(),
+			SourcePath:    e.path,
+			RelPath:       filepath.ToSlash(e.rel),
+			Size:          e.info.Size(),
+			ModTime:       e.info.ModTime().UTC(),
 			Codec:         codec,
 			Encrypted:     encrypted,
 			Status:        status,
@@ -224,10 +277,6 @@ func (s *LocalDirSource) Scan(ctx context.Context) ([]MediaFile, error) {
 			Reason:        parsed.Reason,
 			City:          parsed.City,
 		})
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 
 	sort.Slice(results, func(i, j int) bool {
@@ -333,6 +382,71 @@ func (s *LocalDirSource) detectEffectiveMode() string {
 func stableClipID(relPath string) string {
 	sum := sha256.Sum256([]byte(relPath))
 	return hex.EncodeToString(sum[:8])
+}
+
+type tzSample struct {
+	hasWallTime bool
+	wallClock   time.Time
+	modTimeUTC  time.Time
+	estLon      string
+}
+
+// inferCarTimezone deduces the Tesla vehicle's local UTC offset from clip filename wall-clock
+// timestamps vs. filesystem UTC ModTime (falling back to event.json GPS longitude, then time.Local).
+// Tesla writes exFAT timestamps with UTC offset so Linux reads accurate UTC ModTime (~start+60s),
+// whereas clip filenames always use car-local wall time (YYYY-MM-DD_HH-MM-SS).
+func inferCarTimezone(samples []tzSample) *time.Location {
+	counts := map[int]int{}
+	var votes []int
+
+	for _, s := range samples {
+		if !s.hasWallTime || s.wallClock.IsZero() || s.modTimeUTC.IsZero() {
+			continue
+		}
+		// Standard Tesla clip finishes writing ~60s after filename start timestamp.
+		expectedStartUTC := s.modTimeUTC.Add(-60 * time.Second)
+		diffSec := s.wallClock.Sub(expectedStartUTC).Seconds()
+		if diffSec < -12*3600-300 || diffSec > 14*3600+300 {
+			continue
+		}
+		rounded := int(math.Round(diffSec/900.0)) * 900
+		if rounded < -12*3600 || rounded > 14*3600 {
+			continue
+		}
+		if math.Abs(diffSec-float64(rounded)) <= 180 {
+			counts[rounded]++
+			votes = append(votes, rounded)
+		}
+	}
+
+	if len(votes) > 0 {
+		sort.Ints(votes)
+		median := votes[len(votes)/2]
+		bestOffset := median
+		bestCount := 0
+		for off, c := range counts {
+			if c > bestCount || (c == bestCount && math.Abs(float64(off-median)) < math.Abs(float64(bestOffset-median))) {
+				bestCount = c
+				bestOffset = off
+			}
+		}
+		return time.FixedZone("TeslaLocal", bestOffset)
+	}
+
+	// Fallback: approximate timezone from event.json GPS longitude when available.
+	for _, s := range samples {
+		if strings.TrimSpace(s.estLon) == "" {
+			continue
+		}
+		if lon, err := strconv.ParseFloat(strings.TrimSpace(s.estLon), 64); err == nil && lon != 0 && lon >= -180 && lon <= 180 {
+			hours := int(math.Round(lon / 15.0))
+			if hours >= -12 && hours <= 14 {
+				return time.FixedZone("TeslaLocal", hours*3600)
+			}
+		}
+	}
+
+	return time.Local
 }
 
 // inspectMP4Header sniffs ISO BMFF headers to distinguish valid H.264/H.265 MP4 from encrypted/unknown files.

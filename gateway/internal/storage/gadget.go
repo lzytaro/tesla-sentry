@@ -16,8 +16,10 @@ import (
 
 const (
 	defaultSnapshotMount = "/mnt/teslacam-snap"
-	defaultKeepRecent    = 30              // Latest 30 RecentClips (~5 min for 6-camera HW4)
-	defaultMaxCacheBytes = 3 << 30         // 3 GiB cap for internal eMMC snapshot cache
+	defaultKeepRecent    = 18              // Latest 18 RecentClips (3 min for 6-camera HW4, ~550 MiB)
+	defaultKeepPerEvent  = 18              // Latest 18 clips per Sentry/Saved event (3 min around trigger)
+	defaultMaxCacheBytes = 4600 << 20      // ~4.5 GiB cap for internal eMMC snapshot cache
+	minDiskFreeReserve   = 2 << 30         // Always preserve at least 2 GiB free on system partition
 	defaultSettleAge     = 8 * time.Second // Skip actively-writing clips
 )
 
@@ -55,6 +57,7 @@ type GadgetManager struct {
 	udcDir        string
 	goos          string
 	keepRecent    int
+	keepPerEvent  int
 	maxCacheBytes int64
 	settleAge     time.Duration
 	runCmd        cmdRunnerFunc
@@ -77,6 +80,7 @@ func NewGadgetManager(tf *TFManager, storageRoot string, logFn func(ctx context.
 		udcDir:        "/sys/class/udc",
 		goos:          runtime.GOOS,
 		keepRecent:    defaultKeepRecent,
+		keepPerEvent:  defaultKeepPerEvent,
 		maxCacheBytes: defaultMaxCacheBytes,
 		settleAge:     defaultSettleAge,
 		runCmd:        defaultRunCmd,
@@ -388,6 +392,21 @@ func (g *GadgetManager) SyncSnapshotOnce(ctx context.Context) (SyncResult, error
 	return SyncResult{CopiedFiles: copied, CacheUsedBytes: used}, err
 }
 
+func (g *GadgetManager) effectiveMaxCacheBytes() int64 {
+	limit := g.maxCacheBytes
+	if limit <= 0 {
+		return 0
+	}
+	if total, free, err := diskUsage(g.storageRoot); err == nil && total > 4<<30 {
+		currentCache := dirSizeBytes(g.storageRoot)
+		avail := currentCache + int64(free) - minDiskFreeReserve
+		if avail > 512<<20 && avail < limit {
+			limit = avail
+		}
+	}
+	return limit
+}
+
 func (g *GadgetManager) copyFromMountedSnapshot(ctx context.Context, snapRoot string) (int, error) {
 	srcTC := filepath.Join(snapRoot, "TeslaCam")
 	if info, err := os.Stat(srcTC); err != nil || !info.IsDir() {
@@ -396,17 +415,20 @@ func (g *GadgetManager) copyFromMountedSnapshot(ctx context.Context, snapRoot st
 	dstTC := filepath.Join(g.storageRoot, "TeslaCam")
 	now := time.Now()
 	copied := 0
+	budget := g.effectiveMaxCacheBytes()
+	usedBudget := int64(0)
 
-	// 1. RecentClips: copy newest keepRecent settled .mp4 files and prune older cached RecentClips.
+	type fileEntry struct {
+		name    string
+		path    string
+		size    int64
+		modTime time.Time
+	}
+
+	// 1. RecentClips: select newest settled .mp4 files within budget, prune stale ones first, then copy missing.
 	srcRecent := filepath.Join(srcTC, "RecentClips")
 	dstRecent := filepath.Join(dstTC, "RecentClips")
 	if entries, err := os.ReadDir(srcRecent); err == nil {
-		type fileEntry struct {
-			name    string
-			path    string
-			size    int64
-			modTime time.Time
-		}
 		var mp4s []fileEntry
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".mp4") {
@@ -432,21 +454,25 @@ func (g *GadgetManager) copyFromMountedSnapshot(ctx context.Context, snapRoot st
 			}
 			return mp4s[i].name > mp4s[j].name
 		})
-		if len(mp4s) > g.keepRecent {
-			mp4s = mp4s[:g.keepRecent]
+		keepRecent := g.keepRecent
+		if keepRecent <= 0 {
+			keepRecent = defaultKeepRecent
 		}
+		if len(mp4s) > keepRecent {
+			mp4s = mp4s[:keepRecent]
+		}
+
+		var selectedRecent []fileEntry
 		keepSet := make(map[string]bool, len(mp4s))
 		for _, fe := range mp4s {
-			if ctx.Err() != nil {
-				return copied, ctx.Err()
+			if budget > 0 && usedBudget+fe.size > budget && len(selectedRecent) > 0 {
+				break
 			}
+			selectedRecent = append(selectedRecent, fe)
 			keepSet[fe.name] = true
-			dstPath := filepath.Join(dstRecent, fe.name)
-			ok, err := copyIfChangedAtomic(fe.path, dstPath, fe.size, fe.modTime)
-			if err == nil && ok {
-				copied++
-			}
+			usedBudget += fe.size
 		}
+
 		if existing, err := os.ReadDir(dstRecent); err == nil {
 			for _, e := range existing {
 				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".mp4") && !keepSet[e.Name()] {
@@ -454,36 +480,50 @@ func (g *GadgetManager) copyFromMountedSnapshot(ctx context.Context, snapRoot st
 				}
 			}
 		}
+		for _, fe := range selectedRecent {
+			if ctx.Err() != nil {
+				return copied, ctx.Err()
+			}
+			dstPath := filepath.Join(dstRecent, fe.name)
+			ok, err := copyIfChangedAtomic(fe.path, dstPath, fe.size, fe.modTime)
+			if err == nil && ok {
+				copied++
+			}
+		}
 	}
 
-	// 2. SentryClips & SavedClips: copy newest 20 event folders (skipping EncryptedClips).
+	// 2. SentryClips & SavedClips: plan newest events within cache budget BEFORE copying so we never
+	// copy an older folder only to immediately prune it (eliminates cache thrashing & playback 404s).
+	keepPerEvent := g.keepPerEvent
+	if keepPerEvent <= 0 {
+		keepPerEvent = defaultKeepPerEvent
+	}
+
+	type eventCandidate struct {
+		sub   string
+		name  string
+		files []fileEntry
+		bytes int64
+	}
+	var candidates []eventCandidate
+
 	for _, sub := range []string{"SentryClips", "SavedClips"} {
 		srcSub := filepath.Join(srcTC, sub)
-		dstSub := filepath.Join(dstTC, sub)
 		evEntries, err := os.ReadDir(srcSub)
 		if err != nil {
 			continue
 		}
-		sort.Slice(evEntries, func(i, j int) bool {
-			return evEntries[i].Name() > evEntries[j].Name()
-		})
-		if len(evEntries) > 20 {
-			evEntries = evEntries[:20]
-		}
 		for _, ev := range evEntries {
-			if ctx.Err() != nil {
-				return copied, ctx.Err()
-			}
 			if !ev.IsDir() {
 				continue
 			}
 			srcEvDir := filepath.Join(srcSub, ev.Name())
-			dstEvDir := filepath.Join(dstSub, ev.Name())
-			_ = os.MkdirAll(dstEvDir, 0o755)
 			files, err := os.ReadDir(srcEvDir)
 			if err != nil {
 				continue
 			}
+			var metaFiles []fileEntry
+			var mp4Files []fileEntry
 			for _, f := range files {
 				if f.IsDir() {
 					continue
@@ -496,13 +536,115 @@ func (g *GadgetManager) copyFromMountedSnapshot(ctx context.Context, snapRoot st
 				if err != nil || info.Size() <= 0 {
 					continue
 				}
-				if strings.HasSuffix(lower, ".mp4") && g.settleAge > 0 && now.Sub(info.ModTime()) < g.settleAge {
-					continue
+				fe := fileEntry{
+					name:    f.Name(),
+					path:    filepath.Join(srcEvDir, f.Name()),
+					size:    info.Size(),
+					modTime: info.ModTime(),
 				}
-				ok, err := copyIfChangedAtomic(filepath.Join(srcEvDir, f.Name()), filepath.Join(dstEvDir, f.Name()), info.Size(), info.ModTime())
-				if err == nil && ok {
-					copied++
+				if strings.HasSuffix(lower, ".mp4") {
+					if g.settleAge > 0 && now.Sub(info.ModTime()) < g.settleAge {
+						continue
+					}
+					mp4Files = append(mp4Files, fe)
+				} else {
+					metaFiles = append(metaFiles, fe)
 				}
+			}
+			if len(mp4Files) == 0 && len(metaFiles) == 0 {
+				continue
+			}
+			// Keep newest trigger-window clips (Tesla places the trigger near the end of the 10-min folder).
+			sort.Slice(mp4Files, func(i, j int) bool {
+				return mp4Files[i].name > mp4Files[j].name
+			})
+			if len(mp4Files) > keepPerEvent {
+				mp4Files = mp4Files[:keepPerEvent]
+			}
+			allFiles := append(metaFiles, mp4Files...)
+			var totalBytes int64
+			for _, fe := range allFiles {
+				totalBytes += fe.size
+			}
+			candidates = append(candidates, eventCandidate{
+				sub:   sub,
+				name:  ev.Name(),
+				files: allFiles,
+				bytes: totalBytes,
+			})
+		}
+	}
+
+	// Sort newest events first; break ties by prioritizing SentryClips over SavedClips.
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].name != candidates[j].name {
+			return candidates[i].name > candidates[j].name
+		}
+		return candidates[i].sub == "SentryClips" && candidates[j].sub != "SentryClips"
+	})
+	if len(candidates) > 20 {
+		candidates = candidates[:20]
+	}
+
+	selectedBySub := map[string]map[string]map[string]bool{
+		"SentryClips": {},
+		"SavedClips":  {},
+	}
+	var selectedEvents []eventCandidate
+	for _, cand := range candidates {
+		if budget > 0 && usedBudget+cand.bytes > budget {
+			continue
+		}
+		usedBudget += cand.bytes
+		selectedEvents = append(selectedEvents, cand)
+		fset := make(map[string]bool, len(cand.files))
+		for _, fe := range cand.files {
+			fset[fe.name] = true
+		}
+		selectedBySub[cand.sub][cand.name] = fset
+	}
+
+	// Prune stale event directories & out-of-window clips FIRST so disk space is freed before copying.
+	for _, sub := range []string{"SentryClips", "SavedClips"} {
+		dstSub := filepath.Join(dstTC, sub)
+		existingDirs, err := os.ReadDir(dstSub)
+		if err != nil {
+			continue
+		}
+		for _, ed := range existingDirs {
+			if !ed.IsDir() {
+				continue
+			}
+			keepFiles, ok := selectedBySub[sub][ed.Name()]
+			evDirPath := filepath.Join(dstSub, ed.Name())
+			if !ok {
+				_ = os.RemoveAll(evDirPath)
+				continue
+			}
+			if subFiles, err := os.ReadDir(evDirPath); err == nil {
+				for _, sf := range subFiles {
+					if !sf.IsDir() && !keepFiles[sf.Name()] {
+						_ = os.Remove(filepath.Join(evDirPath, sf.Name()))
+					}
+				}
+			}
+		}
+	}
+
+	// Copy selected event files (already-cached files with identical size are skipped instantly).
+	for _, ev := range selectedEvents {
+		if ctx.Err() != nil {
+			return copied, ctx.Err()
+		}
+		dstEvDir := filepath.Join(dstTC, ev.sub, ev.name)
+		_ = os.MkdirAll(dstEvDir, 0o755)
+		for _, fe := range ev.files {
+			if ctx.Err() != nil {
+				return copied, ctx.Err()
+			}
+			ok, err := copyIfChangedAtomic(fe.path, filepath.Join(dstEvDir, fe.name), fe.size, fe.modTime)
+			if err == nil && ok {
+				copied++
 			}
 		}
 	}
@@ -544,7 +686,8 @@ func copyIfChangedAtomic(src, dst string, srcSize int64, srcMod time.Time) (bool
 
 func (g *GadgetManager) pruneCacheLocked() int64 {
 	used := dirSizeBytes(g.storageRoot)
-	if g.maxCacheBytes <= 0 || used <= g.maxCacheBytes {
+	limit := g.effectiveMaxCacheBytes()
+	if limit <= 0 || used <= limit {
 		return used
 	}
 	// Prune oldest SavedClips first, then oldest SentryClips.
@@ -558,7 +701,7 @@ func (g *GadgetManager) pruneCacheLocked() int64 {
 			return entries[i].Name() < entries[j].Name() // oldest first
 		})
 		for _, e := range entries {
-			if used <= g.maxCacheBytes {
+			if used <= limit {
 				return used
 			}
 			if !e.IsDir() {

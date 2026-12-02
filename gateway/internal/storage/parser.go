@@ -17,6 +17,8 @@ type ParsedClipMeta struct {
 	EventType     domain.EventType
 	Camera        domain.CameraInfo
 	StartAt       time.Time
+	WallClock     time.Time // Nominal car-local wall clock stored in UTC (when HasWallTime is true)
+	HasWallTime   bool
 	TriggerCamera string
 	Reason        string
 	City          string
@@ -80,10 +82,16 @@ func (p *TeslaCamParser) Parse(relPath string, eventMeta *TeslaEventJSON) (Parse
 	}
 
 	var startAt time.Time
+	var wallClock time.Time
+	var hasWallTime bool
 	var camRaw string
 	if m := p.fileRe.FindStringSubmatch(fileName); len(m) == 3 {
 		if ts, err := time.ParseInLocation("2006-01-02_15-04-05", m[1], time.Local); err == nil {
 			startAt = ts
+		}
+		if wc, err := time.Parse("2006-01-02_15-04-05", m[1]); err == nil {
+			wallClock = wc
+			hasWallTime = true
 		}
 		camRaw = strings.ToLower(m[2])
 	} else {
@@ -103,14 +111,20 @@ func (p *TeslaCamParser) Parse(relPath string, eventMeta *TeslaEventJSON) (Parse
 			if ts, err := time.ParseInLocation("2006-01-02_15-04-05", parts[1], time.Local); err == nil {
 				startAt = ts
 			}
+			if wc, err := time.Parse("2006-01-02_15-04-05", parts[1]); err == nil {
+				wallClock = wc
+				hasWallTime = true
+			}
 		}
 	}
 
 	meta := ParsedClipMeta{
-		EventKey:  eventKey,
-		EventType: evType,
-		Camera:    cam,
-		StartAt:   startAt,
+		EventKey:    eventKey,
+		EventType:   evType,
+		Camera:      cam,
+		StartAt:     startAt,
+		WallClock:   wallClock,
+		HasWallTime: hasWallTime,
 	}
 
 	if eventMeta != nil {
@@ -122,6 +136,10 @@ func (p *TeslaCamParser) Parse(relPath string, eventMeta *TeslaEventJSON) (Parse
 		if meta.StartAt.IsZero() && eventMeta.Timestamp != "" {
 			if ts, err := time.Parse(time.RFC3339, eventMeta.Timestamp); err == nil {
 				meta.StartAt = ts
+			} else if wc, err := time.Parse("2006-01-02T15:04:05", eventMeta.Timestamp); err == nil {
+				meta.WallClock = wc
+				meta.HasWallTime = true
+				meta.StartAt = time.Date(wc.Year(), wc.Month(), wc.Day(), wc.Hour(), wc.Minute(), wc.Second(), 0, time.Local)
 			}
 		}
 	}

@@ -166,3 +166,82 @@ func TestGadgetSnapshotSyncCopiesSettledAndPrunes(t *testing.T) {
 		t.Fatalf("expected 0 copied files on repeat sync, got %d err=%v", res2.CopiedFiles, err)
 	}
 }
+
+func TestGadgetSnapshotSyncBudgetedNoThrashing(t *testing.T) {
+	gm, gDir, snapMount, storageRoot := setupFakeGadgetEnv(t)
+	// Tight budget: fits RecentClips (2KB) + 1 Sentry event (4KB), NOT 2 Sentry events (8KB).
+	gm.maxCacheBytes = 8 * 1024
+	gm.keepRecent = 1
+	gm.keepPerEvent = 2
+
+	fakeBlock := filepath.Join(filepath.Dir(snapMount), "fake_mmcblk1")
+	_ = os.MkdirAll(filepath.Dir(fakeBlock), 0o755)
+	_ = os.WriteFile(fakeBlock, []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(gDir, "functions", "mass_storage.0", "lun.0", "file"), []byte(fakeBlock+"\n"), 0o644)
+
+	for _, d := range []string{
+		filepath.Join(snapMount, "TeslaCam", "RecentClips"),
+		filepath.Join(snapMount, "TeslaCam", "SentryClips", "2026-12-02_08-30-00"),
+		filepath.Join(snapMount, "TeslaCam", "SentryClips", "2026-12-02_08-50-00"),
+	} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	writeSized := func(path string, sz int, age time.Duration) {
+		_ = os.WriteFile(path, []byte(strings.Repeat("B", sz)), 0o644)
+		mt := time.Now().Add(-age)
+		_ = os.Chtimes(path, mt, mt)
+	}
+	writeSized(filepath.Join(snapMount, "TeslaCam", "RecentClips", "2026-12-02_08-51-00-front.mp4"), 2048, 2*time.Minute)
+	writeSized(filepath.Join(snapMount, "TeslaCam", "SentryClips", "2026-12-02_08-30-00", "2026-12-02_08-29-00-front.mp4"), 4096, 20*time.Minute)
+	writeSized(filepath.Join(snapMount, "TeslaCam", "SentryClips", "2026-12-02_08-50-00", "2026-12-02_08-49-00-front.mp4"), 4096, 3*time.Minute)
+
+	res1, err := gm.SyncSnapshotOnce(context.Background())
+	if err != nil {
+		t.Fatalf("first sync err: %v", err)
+	}
+	if res1.CopiedFiles != 2 {
+		t.Fatalf("expected only 2 files copied within budget (1 recent + 1 newest sentry), got %d", res1.CopiedFiles)
+	}
+	// Newest sentry event must be present; older out-of-budget event must NOT have been copied.
+	if _, err := os.Stat(filepath.Join(storageRoot, "TeslaCam", "SentryClips", "2026-12-02_08-50-00")); err != nil {
+		t.Fatalf("expected newest sentry event to be cached: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(storageRoot, "TeslaCam", "SentryClips", "2026-12-02_08-30-00")); err == nil {
+		t.Fatalf("expected older over-budget sentry event NOT to be copied")
+	}
+	// Second sync MUST be a 0-copy no-op (no thrashing!).
+	res2, err := gm.SyncSnapshotOnce(context.Background())
+	if err != nil || res2.CopiedFiles != 0 {
+		t.Fatalf("expected 0 copied files on second sync (no cache thrashing), got %d err=%v", res2.CopiedFiles, err)
+	}
+}
+
+func TestInferCarTimezoneFromFilenameAndModTime(t *testing.T) {
+	tmp := t.TempDir()
+	recentDir := filepath.Join(tmp, "TeslaCam", "RecentClips")
+	if err := os.MkdirAll(recentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Real China Model Y example: car local wall-clock 08:36:56 (+08:00) == 00:36:56 UTC,
+	// clip finishes 60s later so filesystem UTC ModTime is 00:37:56 UTC.
+	p := filepath.Join(recentDir, "2026-12-02_08-36-56-front.mp4")
+	mp4Head := []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0, 'm', 'p', '4', '2', 'i', 's', 'o', 'm'}
+	if err := os.WriteFile(p, mp4Head, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modUTC := time.Date(2026, 12, 2, 0, 37, 56, 0, time.UTC)
+	_ = os.Chtimes(p, modUTC, modUTC)
+
+	src := NewLocalDirSource(tmp, "local_dir", 0, 85)
+	files, err := src.Scan(context.Background())
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("expected 1 clip, got %d", len(files))
+	}
+	wantUTC := time.Date(2026, 12, 2, 0, 36, 56, 0, time.UTC)
+	if !files[0].StartAt.UTC().Equal(wantUTC) {
+		t.Fatalf("expected StartAt UTC %s (Beijing 08:36:56), got %s", wantUTC.Format(time.RFC3339), files[0].StartAt.UTC().Format(time.RFC3339))
+	}
+}

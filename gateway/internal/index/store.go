@@ -242,24 +242,27 @@ func (s *Store) IncrementalScan(ctx context.Context) error {
 
 	s.mu.Lock()
 
-	// Load existing path -> (size, mod_time) so unchanged clips skip SEI re-parsing.
+	// Load existing path -> (size, mod_time, start_at) so unchanged clips skip SEI re-parsing,
+	// while timezone corrections (start_at changes) are automatically refreshed in place.
 	existing := map[string]struct {
 		size    int64
 		modTime string
+		startAt string
 	}{}
-	rows, err := s.db.QueryContext(ctx, `SELECT source_path, size, mod_time FROM clips;`)
+	rows, err := s.db.QueryContext(ctx, `SELECT source_path, size, mod_time, start_at FROM clips;`)
 	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
 	for rows.Next() {
-		var p, mt string
+		var p, mt, st string
 		var sz int64
-		if err := rows.Scan(&p, &sz, &mt); err == nil {
+		if err := rows.Scan(&p, &sz, &mt, &st); err == nil {
 			existing[p] = struct {
 				size    int64
 				modTime string
-			}{size: sz, modTime: mt}
+				startAt string
+			}{size: sz, modTime: mt, startAt: st}
 		}
 	}
 	_ = rows.Close()
@@ -313,7 +316,8 @@ ON CONFLICT(id) DO UPDATE SET
 		}
 		seenPaths[mf.SourcePath] = struct{}{}
 		mtStr := mf.ModTime.UTC().Format(time.RFC3339Nano)
-		if prev, ok := existing[mf.SourcePath]; ok && prev.size == mf.Size && prev.modTime == mtStr {
+		startStr := mf.StartAt.UTC().Format(time.RFC3339)
+		if prev, ok := existing[mf.SourcePath]; ok && prev.size == mf.Size && prev.modTime == mtStr && prev.startAt == startStr {
 			continue
 		}
 
