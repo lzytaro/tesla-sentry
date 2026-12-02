@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -653,28 +652,28 @@ func (g *GadgetManager) copyFromMountedSnapshot(ctx context.Context, snapRoot st
 }
 
 func copyIfChangedAtomic(src, dst string, srcSize int64, srcMod time.Time) (bool, error) {
+	isMP4 := strings.HasSuffix(strings.ToLower(dst), ".mp4")
 	if info, err := os.Stat(dst); err == nil && info.Size() == srcSize {
-		return false, nil
+		if !isMP4 || IsFastStart(dst) {
+			return false, nil
+		}
 	}
-	in, err := os.Open(src)
-	if err != nil {
-		return false, err
-	}
-	defer in.Close()
 
 	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return false, err
-	}
-	_, copyErr := io.Copy(out, in)
-	closeErr := out.Close()
-	if copyErr != nil || closeErr != nil {
-		_ = os.Remove(tmp)
-		if copyErr != nil {
-			return false, copyErr
+	var copyErr error
+	if isMP4 {
+		copyErr = CopyMP4FastStart(src, tmp)
+	} else {
+		in, err := os.Open(src)
+		if err != nil {
+			return false, err
 		}
-		return false, closeErr
+		copyErr = copyPlain(in, tmp)
+		_ = in.Close()
+	}
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return false, copyErr
 	}
 	_ = os.Chtimes(tmp, srcMod, srcMod)
 	if err := os.Rename(tmp, dst); err != nil {

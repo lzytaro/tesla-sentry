@@ -42,7 +42,7 @@ type Config struct {
 func Default() Config {
 	return Config{
 		DisplayName:          "哨影 · F50 网关",
-		VehicleName:          "车库里的 Model Y",
+		VehicleName:          "",
 		AdminListenAddr:      "0.0.0.0:8080",
 		RemoteListenAddr:     "",
 		RemotePort:           8080,

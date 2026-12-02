@@ -754,11 +754,13 @@ func (s *Server) serveClipFile(w http.ResponseWriter, r *http.Request, clipID st
 
 	fileName := filepath.Base(clip.SourcePath)
 	w.Header().Set("Content-Type", "video/mp4")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("ETag", fmt.Sprintf(`"%s-%d"`, clip.ID, clip.Size))
+	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
 	if download {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
 	}
-	// http.ServeContent handles HTTP Range (206 Partial Content), If-Range, and resume seamlessly without re-encoding.
+	// http.ServeContent handles HTTP Range (206 Partial Content), ETag, If-Range, and resume seamlessly without re-encoding.
 	http.ServeContent(w, r, fileName, clip.ModTime, f)
 }
 

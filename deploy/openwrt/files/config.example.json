@@ -1,6 +1,6 @@
 {
   "display_name": "F50 · 车库网关",
-  "vehicle_name": "车库里的 Model Y",
+  "vehicle_name": "",
   "admin_listen_addr": "0.0.0.0:8080",
   "remote_listen_addr": "",
   "remote_port": 8080,
