@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -51,6 +52,10 @@ type Server struct {
 	telMu    sync.Mutex
 	telCache map[string]cachedTimeline
 	telOrder []string
+
+	prevMu    sync.Mutex
+	prevCache map[string][]byte
+	prevOrder []string
 }
 
 type cachedTimeline struct {
@@ -745,6 +750,24 @@ func (s *Server) serveClipFile(w http.ResponseWriter, r *http.Request, clipID st
 		return
 	}
 
+	fileName := filepath.Base(clip.SourcePath)
+	quality := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("quality")))
+	if !download && (quality == "preview" || quality == "lite") {
+		stride := 1
+		if quality == "lite" {
+			stride = 2
+		}
+		if prevBytes, ok := s.getOrBuildPreview(clip, quality, stride); ok {
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("ETag", fmt.Sprintf(`"%s-%s-%d"`, clip.ID, quality, len(prevBytes)))
+			w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+			w.Header().Set("X-Stream-Quality", quality)
+			http.ServeContent(w, r, fileName, clip.ModTime, bytes.NewReader(prevBytes))
+			return
+		}
+	}
+
 	f, err := s.source.Open(r.Context(), clip.SourcePath)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "file_unavailable", "原始视频文件当前不可读")
@@ -752,16 +775,50 @@ func (s *Server) serveClipFile(w http.ResponseWriter, r *http.Request, clipID st
 	}
 	defer f.Close()
 
-	fileName := filepath.Base(clip.SourcePath)
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("ETag", fmt.Sprintf(`"%s-%d"`, clip.ID, clip.Size))
 	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+	w.Header().Set("X-Stream-Quality", "full")
 	if download {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
 	}
 	// http.ServeContent handles HTTP Range (206 Partial Content), ETag, If-Range, and resume seamlessly without re-encoding.
 	http.ServeContent(w, r, fileName, clip.ModTime, f)
+}
+
+func (s *Server) getOrBuildPreview(clip domain.Clip, quality string, stride int) ([]byte, bool) {
+	cacheKey := clip.ID + ":" + quality
+	s.prevMu.Lock()
+	if s.prevCache != nil {
+		if data, ok := s.prevCache[cacheKey]; ok {
+			s.prevMu.Unlock()
+			return data, true
+		}
+	}
+	s.prevMu.Unlock()
+
+	data, err := storage.BuildPreviewMP4(clip.SourcePath, stride)
+	if err != nil || len(data) == 0 {
+		return nil, false
+	}
+
+	s.prevMu.Lock()
+	if s.prevCache == nil {
+		s.prevCache = make(map[string][]byte)
+	}
+	if _, exists := s.prevCache[cacheKey]; !exists {
+		s.prevOrder = append(s.prevOrder, cacheKey)
+		// Keep up to 18 cached previews (~45-60 MiB RAM max) for instant multi-camera replay.
+		for len(s.prevOrder) > 18 {
+			evict := s.prevOrder[0]
+			s.prevOrder = s.prevOrder[1:]
+			delete(s.prevCache, evict)
+		}
+	}
+	s.prevCache[cacheKey] = data
+	s.prevMu.Unlock()
+	return data, true
 }
 
 func (s *Server) handleClipTelemetry(w http.ResponseWriter, r *http.Request) {
