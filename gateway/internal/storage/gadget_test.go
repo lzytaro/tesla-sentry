@@ -61,6 +61,7 @@ func setupFakeGadgetEnv(t *testing.T) (*GadgetManager, string, string, string) {
 		keepRecent:    2,
 		maxCacheBytes: 10 << 20,
 		settleAge:     8 * time.Second,
+		rebindDelay:   10 * time.Millisecond,
 		runCmd:        func(ctx context.Context, stdin, name string, args ...string) (string, error) { return "", nil },
 	}
 	return gm, gDir, snapMount, storageRoot
@@ -243,5 +244,40 @@ func TestInferCarTimezoneFromFilenameAndModTime(t *testing.T) {
 	wantUTC := time.Date(2026, 12, 2, 0, 36, 56, 0, time.UTC)
 	if !files[0].StartAt.UTC().Equal(wantUTC) {
 		t.Fatalf("expected StartAt UTC %s (Beijing 08:36:56), got %s", wantUTC.Format(time.RFC3339), files[0].StartAt.UTC().Format(time.RFC3339))
+	}
+}
+
+func TestGadgetAutoHealsStuckDefaultUDCState(t *testing.T) {
+	gm, gDir, _, _ := setupFakeGadgetEnv(t)
+	healed := false
+	gm.logFn = func(_ context.Context, _, _, msg string) {
+		if strings.Contains(msg, "已自动重连") {
+			healed = true
+		}
+	}
+
+	// Attach once normally
+	if _, err := gm.Attach(context.Background(), "/dev/mmcblk1"); err != nil {
+		t.Fatalf("Attach failed: %v", err)
+	}
+	// Simulate UNISOC dwc3 stuck in "default" state after reboot
+	_ = os.WriteFile(filepath.Join(gm.udcDir, "25100000.dwc3", "state"), []byte("default\n"), 0o644)
+
+	// 1st check increments counter without immediate heal
+	if ok, err := gm.EnsureAttachedAuto(context.Background()); err != nil || !ok {
+		t.Fatalf("1st check failed: ok=%v err=%v", ok, err)
+	}
+	if healed {
+		t.Fatalf("should wait for 2 consecutive stuck checks before rebinding UDC")
+	}
+	// 2nd consecutive stuck check triggers automatic UDC rebind
+	if ok, err := gm.EnsureAttachedAuto(context.Background()); err != nil || !ok {
+		t.Fatalf("2nd check failed: ok=%v err=%v", ok, err)
+	}
+	if !healed {
+		t.Fatalf("expected automatic UDC heal on 2nd consecutive default state")
+	}
+	if got := readTrimmed(filepath.Join(gDir, "UDC")); got != "25100000.dwc3" {
+		t.Fatalf("expected UDC rebound to 25100000.dwc3, got %q", got)
 	}
 }

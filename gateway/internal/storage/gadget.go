@@ -59,6 +59,7 @@ type GadgetManager struct {
 	keepPerEvent  int
 	maxCacheBytes int64
 	settleAge     time.Duration
+	rebindDelay   time.Duration
 	runCmd        cmdRunnerFunc
 	logFn         func(ctx context.Context, level, category, msg string)
 
@@ -67,6 +68,8 @@ type GadgetManager struct {
 	lastSyncCopied int
 	lastSyncError  string
 	pausedByUser   bool
+	stuckUDCCount  int
+	lastUDCHealAt  time.Time
 }
 
 // NewGadgetManager constructs a USB Gadget & read-only snapshot sync manager.
@@ -82,6 +85,7 @@ func NewGadgetManager(tf *TFManager, storageRoot string, logFn func(ctx context.
 		keepPerEvent:  defaultKeepPerEvent,
 		maxCacheBytes: defaultMaxCacheBytes,
 		settleAge:     defaultSettleAge,
+		rebindDelay:   2 * time.Second,
 		runCmd:        defaultRunCmd,
 		logFn:         logFn,
 	}
@@ -165,6 +169,26 @@ func (g *GadgetManager) EnsureAttachedAuto(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	if st.Active && st.BackingDevice != "" {
+		// Self-heal UDC stuck in half-enumerated state ("default"/"addressed") after boot or USB reset:
+		// on UNISOC dwc3, a short disconnect can leave the controller un-enumerated until cleanly rebound.
+		g.mu.Lock()
+		if st.UDCState == "configured" {
+			g.stuckUDCCount = 0
+			g.mu.Unlock()
+			return true, nil
+		}
+		if st.UDCState == "default" || st.UDCState == "addressed" {
+			g.stuckUDCCount++
+			shouldHeal := g.stuckUDCCount >= 2 && (g.lastUDCHealAt.IsZero() || time.Since(g.lastUDCHealAt) >= 2*time.Minute)
+			if shouldHeal {
+				g.stuckUDCCount = 0
+				g.lastUDCHealAt = time.Now()
+				_ = g.rebindUDCLocked(ctx, st.UDCState)
+			}
+		} else {
+			g.stuckUDCCount = 0
+		}
+		g.mu.Unlock()
 		return true, nil
 	}
 	if g.tf == nil {
@@ -277,7 +301,11 @@ func (g *GadgetManager) Attach(ctx context.Context, device string) (GadgetStatus
 			return GadgetStatus{}, fmt.Errorf("关联 mass_storage.0 到配置失败：%w", err)
 		}
 	}
-	time.Sleep(350 * time.Millisecond)
+	delay := g.rebindDelay
+	if delay <= 0 {
+		delay = 2 * time.Second
+	}
+	time.Sleep(delay)
 	if err := os.WriteFile(udcPath, []byte(udc+"\n"), 0o644); err != nil {
 		return GadgetStatus{}, fmt.Errorf("重新绑定 USB 控制器 %s 失败：%w", udc, err)
 	}
@@ -286,6 +314,34 @@ func (g *GadgetManager) Attach(ctx context.Context, device string) (GadgetStatus
 		g.logFn(ctx, "info", "storage", fmt.Sprintf("已通过 USB Mass Storage Gadget 将 %s 暴露给车机（%s）", exposeDev, udc))
 	}
 	return g.statusUnlocked(), nil
+}
+
+func (g *GadgetManager) rebindUDCLocked(ctx context.Context, prevState string) error {
+	gadgetDir, _ := g.detectGadgetDir()
+	if gadgetDir == "" {
+		return errors.New("gadget dir not found")
+	}
+	udcPath := filepath.Join(gadgetDir, "UDC")
+	udc := readTrimmed(udcPath)
+	if udc == "" {
+		udc = g.detectUDC()
+	}
+	if udc == "" {
+		return errors.New("udc not found")
+	}
+	_ = os.WriteFile(udcPath, []byte("\n"), 0o644)
+	delay := g.rebindDelay
+	if delay <= 0 {
+		delay = 2 * time.Second
+	}
+	time.Sleep(delay)
+	if err := os.WriteFile(udcPath, []byte(udc+"\n"), 0o644); err != nil {
+		return err
+	}
+	if g.logFn != nil {
+		g.logFn(ctx, "warn", "storage", fmt.Sprintf("检测到车机 USB 处于未完成枚举状态（%s），已自动重连 USB 控制器 %s", prevState, udc))
+	}
+	return nil
 }
 
 // Detach unlinks mass_storage.0 from the USB gadget and rebinds UDC (keeping NCM/ADB intact).
