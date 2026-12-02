@@ -158,6 +158,7 @@ CREATE TABLE IF NOT EXISTS clips (
 	encrypted INTEGER NOT NULL DEFAULT 0,
 	status TEXT NOT NULL,
 	trigger_camera TEXT NOT NULL DEFAULT '',
+	event_at TEXT NOT NULL DEFAULT '',
 	reason TEXT NOT NULL DEFAULT '',
 	city TEXT NOT NULL DEFAULT '',
 	telemetry_json TEXT NOT NULL DEFAULT ''
@@ -214,6 +215,7 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 	// Forward-compatible column migrations for existing databases.
 	_, _ = db.Exec(`ALTER TABLE admin_users ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0;`)
 	_, _ = db.Exec(`ALTER TABLE admin_users ADD COLUMN locked_until TEXT NOT NULL DEFAULT '';`)
+	_, _ = db.Exec(`ALTER TABLE clips ADD COLUMN event_at TEXT NOT NULL DEFAULT '';`)
 	return nil
 }
 
@@ -242,27 +244,29 @@ func (s *Store) IncrementalScan(ctx context.Context) error {
 
 	s.mu.Lock()
 
-	// Load existing path -> (size, mod_time, start_at) so unchanged clips skip SEI re-parsing,
-	// while timezone corrections (start_at changes) are automatically refreshed in place.
+	// Load existing path -> (size, mod_time, start_at, event_at) so unchanged clips skip SEI re-parsing,
+	// while timezone corrections or event.json trigger timestamps are automatically refreshed in place.
 	existing := map[string]struct {
 		size    int64
 		modTime string
 		startAt string
+		eventAt string
 	}{}
-	rows, err := s.db.QueryContext(ctx, `SELECT source_path, size, mod_time, start_at FROM clips;`)
+	rows, err := s.db.QueryContext(ctx, `SELECT source_path, size, mod_time, start_at, event_at FROM clips;`)
 	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
 	for rows.Next() {
-		var p, mt, st string
+		var p, mt, st, evAt string
 		var sz int64
-		if err := rows.Scan(&p, &sz, &mt, &st); err == nil {
+		if err := rows.Scan(&p, &sz, &mt, &st, &evAt); err == nil {
 			existing[p] = struct {
 				size    int64
 				modTime string
 				startAt string
-			}{size: sz, modTime: mt, startAt: st}
+				eventAt string
+			}{size: sz, modTime: mt, startAt: st, eventAt: evAt}
 		}
 	}
 	_ = rows.Close()
@@ -278,8 +282,8 @@ func (s *Store) IncrementalScan(ctx context.Context) error {
 INSERT INTO clips (
 	id, event_id, event_type, camera, camera_label, camera_order,
 	start_at, end_at, duration_sec, source_path, size, mod_time,
-	sha256, codec, encrypted, status, trigger_camera, reason, city, telemetry_json
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	sha256, codec, encrypted, status, trigger_camera, event_at, reason, city, telemetry_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	event_id=excluded.event_id,
 	event_type=excluded.event_type,
@@ -296,6 +300,7 @@ ON CONFLICT(id) DO UPDATE SET
 	encrypted=excluded.encrypted,
 	status=excluded.status,
 	trigger_camera=excluded.trigger_camera,
+	event_at=excluded.event_at,
 	reason=excluded.reason,
 	city=excluded.city,
 	telemetry_json=excluded.telemetry_json;
@@ -317,7 +322,11 @@ ON CONFLICT(id) DO UPDATE SET
 		seenPaths[mf.SourcePath] = struct{}{}
 		mtStr := mf.ModTime.UTC().Format(time.RFC3339Nano)
 		startStr := mf.StartAt.UTC().Format(time.RFC3339)
-		if prev, ok := existing[mf.SourcePath]; ok && prev.size == mf.Size && prev.modTime == mtStr && prev.startAt == startStr {
+		eventAtStr := ""
+		if mf.EventAt != nil && !mf.EventAt.IsZero() {
+			eventAtStr = mf.EventAt.UTC().Format(time.RFC3339)
+		}
+		if prev, ok := existing[mf.SourcePath]; ok && prev.size == mf.Size && prev.modTime == mtStr && prev.startAt == startStr && prev.eventAt == eventAtStr {
 			continue
 		}
 
@@ -352,6 +361,7 @@ ON CONFLICT(id) DO UPDATE SET
 			encInt,
 			string(mf.Status),
 			mf.TriggerCamera,
+			eventAtStr,
 			mf.Reason,
 			mf.City,
 			telJSON,
@@ -413,7 +423,7 @@ func (s *Store) ListClips(ctx context.Context, q ClipQuery) ([]domain.Clip, erro
 	}
 
 	sqlStr := `SELECT id, event_id, event_type, camera, camera_label, start_at, end_at, duration_sec,
-		source_path, size, mod_time, sha256, codec, encrypted, status, trigger_camera, reason, city, telemetry_json
+		source_path, size, mod_time, sha256, codec, encrypted, status, trigger_camera, event_at, reason, city, telemetry_json
 		FROM clips`
 	if len(conds) > 0 {
 		sqlStr += " WHERE " + strings.Join(conds, " AND ")
@@ -448,7 +458,7 @@ func (s *Store) GetClip(ctx context.Context, id string) (domain.Clip, error) {
 	defer s.mu.RUnlock()
 
 	row := s.db.QueryRowContext(ctx, `SELECT id, event_id, event_type, camera, camera_label, start_at, end_at, duration_sec,
-		source_path, size, mod_time, sha256, codec, encrypted, status, trigger_camera, reason, city, telemetry_json
+		source_path, size, mod_time, sha256, codec, encrypted, status, trigger_camera, event_at, reason, city, telemetry_json
 		FROM clips WHERE id = ?;`, id)
 	return scanClip(row)
 }
@@ -491,6 +501,10 @@ func (s *Store) ListEvents(ctx context.Context, q ClipQuery) ([]domain.EventGrou
 		}
 		if g.TriggerCamera == "" && c.TriggerCamera != "" {
 			g.TriggerCamera = c.TriggerCamera
+		}
+		if g.EventAt == nil && c.EventAt != nil {
+			t := *c.EventAt
+			g.EventAt = &t
 		}
 		if g.City == "" && c.City != "" {
 			g.City = c.City
@@ -669,13 +683,13 @@ type rowScanner interface {
 
 func scanClip(r rowScanner) (domain.Clip, error) {
 	var c domain.Clip
-	var evType, startStr, endStr, modStr, statusStr, telJSON string
+	var evType, startStr, endStr, modStr, statusStr, eventAtStr, telJSON string
 	var encInt int
 	err := r.Scan(
 		&c.ID, &c.EventID, &evType, &c.Camera, &c.CameraLabel,
 		&startStr, &endStr, &c.DurationSec, &c.SourcePath, &c.Size,
 		&modStr, &c.SHA256, &c.Codec, &encInt, &statusStr,
-		&c.TriggerCamera, &c.Reason, &c.City, &telJSON,
+		&c.TriggerCamera, &eventAtStr, &c.Reason, &c.City, &telJSON,
 	)
 	if err != nil {
 		return domain.Clip{}, err
@@ -686,6 +700,11 @@ func scanClip(r rowScanner) (domain.Clip, error) {
 	c.StartAt, _ = time.Parse(time.RFC3339, startStr)
 	c.EndAt, _ = time.Parse(time.RFC3339, endStr)
 	c.ModTime, _ = time.Parse(time.RFC3339Nano, modStr)
+	if eventAtStr != "" {
+		if t, pErr := time.Parse(time.RFC3339, eventAtStr); pErr == nil {
+			c.EventAt = &t
+		}
+	}
 	if telJSON != "" {
 		var tel domain.VideoTelemetry
 		if err := json.Unmarshal([]byte(telJSON), &tel); err == nil && tel.FieldCount() > 0 {

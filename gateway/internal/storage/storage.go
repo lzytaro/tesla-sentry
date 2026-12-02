@@ -38,6 +38,7 @@ type MediaFile struct {
 	Encrypted     bool
 	Status        domain.ClipStatus
 	TriggerCamera string
+	EventAt       *time.Time
 	Reason        string
 	City          string
 }
@@ -232,6 +233,19 @@ func (s *LocalDirSource) Scan(ctx context.Context) ([]MediaFile, error) {
 		} else if parsed.StartAt.IsZero() {
 			parsed.StartAt = e.info.ModTime().UTC()
 		}
+		var eventAt *time.Time
+		if parsed.EventAt != nil {
+			t := parsed.EventAt.UTC()
+			eventAt = &t
+		} else if parsed.HasEventWallTime {
+			ewc := parsed.EventWallClock
+			t := time.Date(
+				ewc.Year(), ewc.Month(), ewc.Day(),
+				ewc.Hour(), ewc.Minute(), ewc.Second(), 0,
+				carLoc,
+			).UTC()
+			eventAt = &t
+		}
 
 		status := domain.ClipStatusReady
 		codec := "h264"
@@ -274,6 +288,7 @@ func (s *LocalDirSource) Scan(ctx context.Context) ([]MediaFile, error) {
 			Encrypted:     encrypted,
 			Status:        status,
 			TriggerCamera: parsed.TriggerCamera,
+			EventAt:       eventAt,
 			Reason:        parsed.Reason,
 			City:          parsed.City,
 		})

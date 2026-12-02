@@ -13,15 +13,18 @@ import (
 
 // ParsedClipMeta holds metadata extracted from a TeslaCam file path and optional event.json.
 type ParsedClipMeta struct {
-	EventKey      string
-	EventType     domain.EventType
-	Camera        domain.CameraInfo
-	StartAt       time.Time
-	WallClock     time.Time // Nominal car-local wall clock stored in UTC (when HasWallTime is true)
-	HasWallTime   bool
-	TriggerCamera string
-	Reason        string
-	City          string
+	EventKey         string
+	EventType        domain.EventType
+	Camera           domain.CameraInfo
+	StartAt          time.Time
+	WallClock        time.Time // Nominal car-local wall clock stored in UTC (when HasWallTime is true)
+	HasWallTime      bool
+	EventAt          *time.Time // Exact trigger timestamp from event.json (when RFC3339)
+	EventWallClock   time.Time  // Nominal car-local trigger timestamp from event.json (when HasEventWallTime is true)
+	HasEventWallTime bool
+	TriggerCamera    string
+	Reason           string
+	City             string
 }
 
 // ClipFilenameParser is a pluggable parser for adapting across Tesla firmware versions.
@@ -133,13 +136,21 @@ func (p *TeslaCamParser) Parse(relPath string, eventMeta *TeslaEventJSON) (Parse
 		if eventMeta.Camera != "" {
 			meta.TriggerCamera = mapEventJSONCamera(eventMeta.Camera)
 		}
-		if meta.StartAt.IsZero() && eventMeta.Timestamp != "" {
-			if ts, err := time.Parse(time.RFC3339, eventMeta.Timestamp); err == nil {
-				meta.StartAt = ts
-			} else if wc, err := time.Parse("2006-01-02T15:04:05", eventMeta.Timestamp); err == nil {
-				meta.WallClock = wc
-				meta.HasWallTime = true
-				meta.StartAt = time.Date(wc.Year(), wc.Month(), wc.Day(), wc.Hour(), wc.Minute(), wc.Second(), 0, time.Local)
+		if tsStr := strings.TrimSpace(eventMeta.Timestamp); tsStr != "" {
+			if ts, err := time.Parse(time.RFC3339, tsStr); err == nil {
+				t := ts.UTC()
+				meta.EventAt = &t
+				if meta.StartAt.IsZero() {
+					meta.StartAt = t
+				}
+			} else if wc, err := time.Parse("2006-01-02T15:04:05", tsStr); err == nil {
+				meta.EventWallClock = wc
+				meta.HasEventWallTime = true
+				if meta.StartAt.IsZero() {
+					meta.WallClock = wc
+					meta.HasWallTime = true
+					meta.StartAt = time.Date(wc.Year(), wc.Month(), wc.Day(), wc.Hour(), wc.Minute(), wc.Second(), 0, time.Local)
+				}
 			}
 		}
 	}

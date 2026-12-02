@@ -128,6 +128,7 @@ type Clip struct {
 	Encrypted     bool            `json:"encrypted"`
 	Status        ClipStatus      `json:"status"`
 	TriggerCamera string          `json:"trigger_camera,omitempty"`
+	EventAt       *time.Time      `json:"event_at,omitempty"`
 	Reason        string          `json:"reason,omitempty"`
 	City          string          `json:"city,omitempty"`
 	Telemetry     *VideoTelemetry `json:"telemetry,omitempty"`
@@ -140,6 +141,7 @@ type EventGroup struct {
 	Title         string          `json:"title"`
 	StartAt       time.Time       `json:"start_at"`
 	EndAt         time.Time       `json:"end_at"`
+	EventAt       *time.Time      `json:"event_at,omitempty"`
 	ClipCount     int             `json:"clip_count"`
 	Cameras       []CameraInfo    `json:"cameras"`
 	TriggerCamera string          `json:"trigger_camera,omitempty"`

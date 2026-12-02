@@ -147,3 +147,47 @@ func TestCorruptSQLiteAutoRecovery(t *testing.T) {
 		t.Fatalf("expected 1 rebuilt clip, got %d (err=%v)", len(clips), err)
 	}
 }
+
+func TestSentryEventAtParsedWithInferredTimezone(t *testing.T) {
+	tmp := t.TempDir()
+	evDir := filepath.Join(tmp, "TeslaCam", "SentryClips", "2026-12-02_20-10-50")
+	if err := os.MkdirAll(evDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Real Model Y event.json from China (+08:00), timestamp without TZ suffix.
+	evJSON := `{"timestamp":"2026-12-02T20:09:43","city":"苏州","est_lat":"31.1489","est_lon":"120.625","reason":"sentry_aware_object_detection","camera":"1"}`
+	_ = os.WriteFile(filepath.Join(evDir, "event.json"), []byte(evJSON), 0o644)
+
+	clipPath := filepath.Join(evDir, "2026-12-02_20-09-13-front.mp4")
+	_ = os.WriteFile(clipPath, makeTestMP4(nil), 0o644)
+	// Clip finishes 60s later at 20:10:13 (+08:00) == 12:10:13 UTC.
+	modUTC := time.Date(2026, 12, 2, 12, 10, 13, 0, time.UTC)
+	_ = os.Chtimes(clipPath, modUTC, modUTC)
+
+	src := storage.NewLocalDirSource(tmp, "local_dir", 0, 85)
+	store, err := Open(filepath.Join(tmp, "data", "idx.db"), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if err := store.IncrementalScan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := store.ListEvents(context.Background(), ClipQuery{EventType: domain.EventTypeSentry})
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("expected 1 sentry event, got %d err=%v", len(evs), err)
+	}
+	if evs[0].EventAt == nil {
+		t.Fatalf("expected EventAt populated from event.json")
+	}
+	wantEventUTC := time.Date(2026, 12, 2, 12, 9, 43, 0, time.UTC)
+	if !evs[0].EventAt.UTC().Equal(wantEventUTC) {
+		t.Fatalf("expected EventAt=%s, got %s", wantEventUTC.Format(time.RFC3339), evs[0].EventAt.UTC().Format(time.RFC3339))
+	}
+	// Trigger offset inside 20:09:13 clip must be exactly 30 seconds!
+	offset := evs[0].EventAt.Sub(evs[0].Clips[0].StartAt).Seconds()
+	if offset != 30 {
+		t.Fatalf("expected trigger offset 30s, got %.1fs", offset)
+	}
+}
