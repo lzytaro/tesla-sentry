@@ -34,6 +34,9 @@ type Config struct {
 	GitHubProxyURL       string  `json:"github_proxy_url,omitempty"`
 	PushRelayURL         string  `json:"push_relay_url,omitempty"`
 	PushEnabled          bool    `json:"push_enabled"`
+	FFmpegPath           string  `json:"ffmpeg_path,omitempty"`
+	PreviewFPS           int     `json:"preview_fps,omitempty"`
+	PreviewCacheMB       int     `json:"preview_cache_mb,omitempty"`
 	AdminDefaultUser     string  `json:"admin_default_user,omitempty"`
 	AdminDefaultPassword string  `json:"admin_default_password,omitempty"`
 }
@@ -57,6 +60,8 @@ func Default() Config {
 		GitHubProxyURL:       "https://gh-proxy.com",
 		PushRelayURL:         "",
 		PushEnabled:          true,
+		PreviewFPS:           15,
+		PreviewCacheMB:       300,
 		AdminDefaultUser:     "admin",
 		AdminDefaultPassword: "",
 	}
@@ -97,6 +102,12 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.RemotePort <= 0 {
 		cfg.RemotePort = 8080
+	}
+	if cfg.PreviewFPS <= 0 {
+		cfg.PreviewFPS = 15
+	}
+	if cfg.PreviewCacheMB <= 0 {
+		cfg.PreviewCacheMB = 300
 	}
 
 	if path != "" && migrateVolatileDataDir(path, &cfg, isVolatileVarPath) {

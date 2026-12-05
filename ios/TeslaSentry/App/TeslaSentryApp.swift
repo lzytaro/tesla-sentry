@@ -3,16 +3,28 @@ import UIKit
 
 @main
 struct TeslaSentryApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = GatewayStore()
+    @StateObject private var pushManager = PushNotificationManager.shared
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
+                .environmentObject(pushManager)
                 .onOpenURL { url in
                     Task {
                         await store.handleIncomingURL(url, deviceName: UIDevice.current.name)
                     }
+                }
+                .task {
+                    pushManager.onOpenEvent = { eventId in
+                        store.openEvent(id: eventId)
+                    }
+                    pushManager.onCredentialUpdated = { _ in
+                        await store.syncPushSubscriptionIfNeeded(force: true)
+                    }
+                    pushManager.flushPendingEventIfNeeded()
                 }
         }
     }

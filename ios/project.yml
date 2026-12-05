@@ -8,10 +8,12 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.9.0"
+    CURRENT_PROJECT_VERSION: "8"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: "${DEVELOPMENT_TEAM}"
+    PUSH_RELAY_URL: ""
+    PUSH_RELAY_CLIENT_KEY: ""
 
 targets:
   TeslaSentry:
@@ -22,10 +24,14 @@ targets:
         - TeslaSentryTests
     sources:
       - path: TeslaSentry
+        excludes:
+          - TeslaSentry.entitlements
     info:
       path: TeslaSentry/Info.plist
       properties:
         CFBundleDisplayName: 哨影
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: com.lzytaro.shaoying
@@ -35,11 +41,22 @@ targets:
         NSLocalNetworkUsageDescription: "用于连接局域网或 Tailscale 私网内的哨影网关。"
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        UIBackgroundModes:
+          - remote-notification
+        ITSAppUsesNonExemptEncryption: false
+        ShaoyingPushRelayURL: "$(PUSH_RELAY_URL)"
+        ShaoyingPushRelayClientKey: "$(PUSH_RELAY_CLIENT_KEY)"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
     settings:
@@ -47,6 +64,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lzytaro.shaoying
         PRODUCT_NAME: Shaoying
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: TeslaSentry/TeslaSentry.entitlements
 
   TeslaSentryTests:
     type: bundle.unit-test

@@ -102,13 +102,58 @@ func main() {
 	srv.SetNotifyService(notifySvc)
 	tfMgr := storage.NewTFManager(cfg.StorageRoot, cfg.DataDir, logFn)
 	gadgetMgr := storage.NewGadgetManager(tfMgr, cfg.StorageRoot, logFn)
+	transcoder := storage.NewPreviewTranscoder(storage.TranscoderConfig{
+		FFmpegPath: cfg.FFmpegPath,
+		CacheDir:   filepath.Join(cfg.DataDir, "preview-cache"),
+		TargetFPS:  cfg.PreviewFPS,
+		MaxCacheMB: cfg.PreviewCacheMB,
+		LogFn:      logFn,
+	})
 	srv.SetTFManager(tfMgr)
 	srv.SetGadgetManager(gadgetMgr)
+	srv.SetPreviewTranscoder(transcoder)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	_ = store.AddDiagnostic(ctx, "info", "system", "Tesla Sentry Gateway 服务已启动（v"+api.AppVersion+"）")
+	if transcoder.Available() {
+		log.Printf("ffmpeg detected (%s): smooth %dfps preview transcoding & background precache enabled", transcoder.BinaryPath(), transcoder.TargetFPS())
+		_ = store.AddDiagnostic(ctx, "info", "stream", "已检测到 ffmpeg（"+transcoder.BinaryPath()+"），启用低码率流畅省流与后台预转码")
+		transcoder.StartBackgroundWorker(ctx)
+	} else {
+		log.Printf("ffmpeg not found: preview stream will fall back to zero-reencode 2fps keyframe mode")
+	}
+
+	enqueueRecentPretranscodes := func(scanCtx context.Context) {
+		if !transcoder.Available() {
+			return
+		}
+		// 1. Pre-transcode the latest rolling clip per camera for instant LiveView / Overview playback.
+		if latest, err := store.LatestClipByCamera(scanCtx); err == nil {
+			for _, c := range latest {
+				if c.Status == domain.ClipStatusReady {
+					transcoder.EnqueuePretranscode(c.ID, c.SourcePath, c.Size, c.ModTime)
+				}
+			}
+		}
+		// 2. Pre-transcode the trigger segment of the 2 newest Sentry events for instant alert playback.
+		if evs, err := store.ListEvents(scanCtx, index.ClipQuery{EventType: domain.EventTypeSentry, Limit: 2}); err == nil {
+			for _, ev := range evs {
+				clips := ev.Clips
+				// Prioritize up to the latest 6 camera clips (1-min trigger window) per event.
+				start := 0
+				if len(clips) > 6 {
+					start = len(clips) - 6
+				}
+				for _, c := range clips[start:] {
+					if c.Status == domain.ClipStatusReady {
+						transcoder.EnqueuePretranscode(c.ID, c.SourcePath, c.Size, c.ModTime)
+					}
+				}
+			}
+		}
+	}
 	if cfg.StorageMode == "usb_gadget" {
 		go func() {
 			runSync := func() {
@@ -145,13 +190,17 @@ func main() {
 	}
 	if err := store.IncrementalScan(ctx); err != nil {
 		log.Printf("initial scan warning: %v", err)
-	} else if evs, evErr := store.ListEvents(ctx, index.ClipQuery{EventType: domain.EventTypeSentry, Limit: 200}); evErr == nil {
-		notifySvc.SeedBaseline(ctx, evs)
+	} else {
+		if evs, evErr := store.ListEvents(ctx, index.ClipQuery{EventType: domain.EventTypeSentry, Limit: 200}); evErr == nil {
+			notifySvc.SeedBaseline(ctx, evs)
+		}
+		enqueueRecentPretranscodes(ctx)
 	}
 	store.SetOnScanComplete(func(scanCtx context.Context) {
 		if evs, evErr := store.ListEvents(scanCtx, index.ClipQuery{EventType: domain.EventTypeSentry, Limit: 50}); evErr == nil {
 			notifySvc.NotifyNewSentryEvents(scanCtx, evs)
 		}
+		enqueueRecentPretranscodes(scanCtx)
 	})
 	api.StartBackgroundWorkers(ctx, cfg, store, tsSvc)
 

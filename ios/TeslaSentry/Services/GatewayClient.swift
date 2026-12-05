@@ -71,6 +71,44 @@ final class GatewayClient {
         return resp.events
     }
 
+    func fetchEvent(id: String) async throws -> EventGroup {
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await request(path: "/api/v1/events/\(escaped)")
+    }
+
+    func fetchClipTelemetry(clipId: String) async throws -> ClipTelemetryResponse {
+        let escaped = clipId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? clipId
+        return try await request(path: "/api/v1/clips/\(escaped)/telemetry")
+    }
+
+    func registerPush(pushToken: String, relayURL: String, deviceName: String) async throws -> GatewayPushStatus {
+        struct Req: Encodable {
+            let push_token: String
+            let relay_url: String
+            let device_name: String
+            let enabled: Bool
+        }
+        return try await request(
+            path: "/api/v1/push/register",
+            method: "POST",
+            body: Req(push_token: pushToken, relay_url: relayURL, device_name: deviceName, enabled: true)
+        )
+    }
+
+    func unregisterPush() async throws {
+        struct Empty: Encodable {}
+        let _: SimpleOKResponse = try await request(path: "/api/v1/push/unregister", method: "POST", body: Empty())
+    }
+
+    func fetchPushStatus() async throws -> GatewayPushStatus {
+        try await request(path: "/api/v1/push/status")
+    }
+
+    func sendTestPush() async throws -> Int {
+        let resp: PushTestResponse = try await request(path: "/api/v1/push/test", method: "POST")
+        return resp.sent
+    }
+
     func fetchLiveCapabilities() async throws -> LiveCapabilities {
         try await request(path: "/api/v1/live/capabilities")
     }
@@ -91,10 +129,17 @@ final class GatewayClient {
         return try await request(path: "/api/v1/pair/claim", method: "POST", body: Req(code: code, device_name: deviceName))
     }
 
-    func streamURL(forClipId clipId: String) -> URL? {
+    func streamURL(forClipId clipId: String, quality: String? = nil) -> URL? {
         var comps = URLComponents(url: baseURL.appendingPathComponent("/api/v1/clips/\(clipId)/stream"), resolvingAgainstBaseURL: false)
+        var items: [URLQueryItem] = []
         if let token, !token.isEmpty {
-            comps?.queryItems = [URLQueryItem(name: "token", value: token)]
+            items.append(URLQueryItem(name: "token", value: token))
+        }
+        if let quality, !quality.isEmpty {
+            items.append(URLQueryItem(name: "quality", value: quality))
+        }
+        if !items.isEmpty {
+            comps?.queryItems = items
         }
         return comps?.url
     }
@@ -134,6 +179,10 @@ final class GatewayClient {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: req)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw GatewayError.offline
         }

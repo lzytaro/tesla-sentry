@@ -61,6 +61,25 @@ struct EventsView: View {
             .sheet(item: $selectedEvent) { ev in
                 EventDetailView(event: ev)
             }
+            .task(id: store.pendingEventId) {
+                guard let targetId = store.pendingEventId, !targetId.isEmpty else { return }
+                if let existing = store.events.first(where: { $0.id == targetId }) {
+                    selectedEvent = existing
+                    store.pendingEventId = nil
+                    return
+                }
+                if let fetched = try? await store.client?.fetchEvent(id: targetId) {
+                    selectedEvent = fetched
+                    store.pendingEventId = nil
+                    await store.refreshAll()
+                    return
+                }
+                await store.refreshAll()
+                if let loaded = store.events.first(where: { $0.id == targetId }) {
+                    selectedEvent = loaded
+                }
+                store.pendingEventId = nil
+            }
         }
     }
 

@@ -100,3 +100,17 @@
    - 使用默认账号 `admin` / 默认密码 `tesla123` 登录并**按提示修改新密码**；
    - 在「网络与 Tailscale」页完成 Tailscale 登录；
    - 在「手机配对」页生成一次性配对码，点击 **「在“哨影” App 中直接配对」**（或扫码/从相册选图）即完成全部配置。
+
+---
+
+## 四、可选加速：安装 `ffmpeg` 开启 15fps 流畅省流
+
+默认无 `ffmpeg` 时，省流模式使用零转码 2fps 关键帧流。由于 F50 搭载 8 核展锐 T760（含 4 颗 Cortex-A76 大核），只需在 F50 上安装 `ffmpeg`，网关会自动检测并开启 **480p @ 15fps H.264 低码率流畅省流**（单路仅约 **0.35 Mbps**，6 路合计约 **2.1 Mbps**），并自动后台预转码最新实时与哨兵片段、限制并发与线程防发热，同时使用 LRU 磁盘缓存（默认上限 300 MiB，可于 `config.json` 通过 `preview_fps` / `preview_cache_mb` / `ffmpeg_path` 调整）：
+
+- **OpenWrt / Linux 固件**：
+  ```sh
+  opkg update && opkg install ffmpeg
+  /etc/init.d/tesla-sentry restart
+  ```
+- **官方原厂固件（ADB 静态二进制）**：
+  将 `linux-arm64` 静态编译的 `ffmpeg` 推送至 `/data/local/tmp/ffmpeg`（或 `/usr/bin/ffmpeg`）并 `chmod +x`，重启 `sentry-gateway` 即可自动识别生效。

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -45,9 +47,10 @@ type Server struct {
 	live    live.LiveProvider
 	updater *updater.Service
 	notify  *notify.Service
-	tf      *storage.TFManager
-	gadget  *storage.GadgetManager
-	webFS   fs.FS
+	tf         *storage.TFManager
+	gadget     *storage.GadgetManager
+	transcoder *storage.PreviewTranscoder
+	webFS      fs.FS
 
 	telMu    sync.Mutex
 	telCache map[string]cachedTimeline
@@ -56,6 +59,14 @@ type Server struct {
 	prevMu    sync.Mutex
 	prevCache map[string][]byte
 	prevOrder []string
+
+	chunkMu    sync.Mutex
+	chunkCache map[string]cachedChunkedHeader
+	chunkOrder []string
+}
+
+type cachedChunkedHeader struct {
+	hdr *storage.ChunkedMP4Header // nil means already optimal or unsupported
 }
 
 type cachedTimeline struct {
@@ -76,6 +87,11 @@ func (s *Server) SetTFManager(m *storage.TFManager) {
 // SetGadgetManager attaches a custom USB Gadget manager.
 func (s *Server) SetGadgetManager(g *storage.GadgetManager) {
 	s.gadget = g
+}
+
+// SetPreviewTranscoder attaches the optional ffmpeg smooth preview transcoder.
+func (s *Server) SetPreviewTranscoder(t *storage.PreviewTranscoder) {
+	s.transcoder = t
 }
 
 // NewServer constructs an HTTP API server.
@@ -752,6 +768,26 @@ func (s *Server) serveClipFile(w http.ResponseWriter, r *http.Request, clipID st
 
 	fileName := filepath.Base(clip.SourcePath)
 	quality := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("quality")))
+	if !download && quality == "preview" && s.transcoder != nil && s.transcoder.Available() {
+		if cachedPath, err := s.transcoder.GetOrTranscode(r.Context(), clip.ID, clip.SourcePath, clip.Size, clip.ModTime, true); err == nil && cachedPath != "" {
+			if cf, openErr := os.Open(cachedPath); openErr == nil {
+				defer cf.Close()
+				if info, statErr := cf.Stat(); statErr == nil && info.Size() > 0 {
+					fps := s.transcoder.TargetFPS()
+					w.Header().Set("Content-Type", "video/mp4")
+					w.Header().Set("Accept-Ranges", "bytes")
+					w.Header().Set("ETag", fmt.Sprintf(`"%s-p%dfps-%d"`, clip.ID, fps, info.Size()))
+					w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+					w.Header().Set("X-Stream-Quality", fmt.Sprintf("preview-%dfps", fps))
+					http.ServeContent(w, r, fileName, clip.ModTime, cf)
+					return
+				}
+			}
+		} else if r.Context().Err() != nil {
+			// Client disconnected while transcoding; background job still populates cache.
+			return
+		}
+	}
 	if !download && (quality == "preview" || quality == "lite") {
 		stride := 1
 		if quality == "lite" {
@@ -775,16 +811,61 @@ func (s *Server) serveClipFile(w http.ResponseWriter, r *http.Request, clipID st
 	}
 	defer f.Close()
 
+	var stream io.ReadSeeker = f
+	etag := fmt.Sprintf(`"%s-%d"`, clip.ID, clip.Size)
+	streamQuality := "full"
+	if !download {
+		if hdr := s.getOrBuildChunkedHeader(clip); hdr != nil {
+			stream = hdr.NewVirtualReadSeeker(f)
+			etag = fmt.Sprintf(`"%s-gop-%d"`, clip.ID, hdr.TotalSize)
+			streamQuality = "full-gop"
+		}
+	}
+
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("ETag", fmt.Sprintf(`"%s-%d"`, clip.ID, clip.Size))
+	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
-	w.Header().Set("X-Stream-Quality", "full")
+	w.Header().Set("X-Stream-Quality", streamQuality)
 	if download {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
 	}
 	// http.ServeContent handles HTTP Range (206 Partial Content), ETag, If-Range, and resume seamlessly without re-encoding.
-	http.ServeContent(w, r, fileName, clip.ModTime, f)
+	http.ServeContent(w, r, fileName, clip.ModTime, stream)
+}
+
+func (s *Server) getOrBuildChunkedHeader(clip domain.Clip) *storage.ChunkedMP4Header {
+	cacheKey := fmt.Sprintf("%s:%d:%d", clip.ID, clip.Size, clip.ModTime.Unix())
+	s.chunkMu.Lock()
+	if s.chunkCache != nil {
+		if entry, ok := s.chunkCache[cacheKey]; ok {
+			s.chunkMu.Unlock()
+			return entry.hdr
+		}
+	}
+	s.chunkMu.Unlock()
+
+	hdr, err := storage.BuildChunkedMP4Header(clip.SourcePath)
+	if err != nil {
+		hdr = nil
+	}
+
+	s.chunkMu.Lock()
+	if s.chunkCache == nil {
+		s.chunkCache = make(map[string]cachedChunkedHeader)
+	}
+	if _, exists := s.chunkCache[cacheKey]; !exists {
+		s.chunkOrder = append(s.chunkOrder, cacheKey)
+		// Keep up to 36 lightweight MP4 headers (~3-6 MiB RAM max) for instant HTTP Range streaming.
+		for len(s.chunkOrder) > 36 {
+			evict := s.chunkOrder[0]
+			s.chunkOrder = s.chunkOrder[1:]
+			delete(s.chunkCache, evict)
+		}
+	}
+	s.chunkCache[cacheKey] = cachedChunkedHeader{hdr: hdr}
+	s.chunkMu.Unlock()
+	return hdr
 }
 
 func (s *Server) getOrBuildPreview(clip domain.Clip, quality string, stride int) ([]byte, bool) {

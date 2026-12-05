@@ -21,17 +21,21 @@ struct OverviewView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     // Header status
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(store.vehicleTitle)
-                            .font(.system(size: 28, weight: .bold))
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(store.isOnline ? Color.green : Color.red)
-                                .frame(width: 8, height: 8)
-                            Text(store.isOnline ? "网关在线" : "设备离线")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                    HStack(alignment: .center) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(store.vehicleTitle)
+                                .font(.system(size: 28, weight: .bold))
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(store.isOnline ? Color.green : Color.red)
+                                    .frame(width: 8, height: 8)
+                                Text(store.isOnline ? "网关在线" : "设备离线")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                        Spacer()
+                        MultiStreamQualityMenu(quality: $store.multiStreamQuality)
                     }
 
                     if let err = store.errorMessage, !store.isOnline {
@@ -53,7 +57,14 @@ struct OverviewView: View {
                         LazyVGrid(columns: coreGrid, spacing: 8) {
                             ForEach(overviewCameras) { cam in
                                 let track = store.liveSession?.tracks.first(where: { $0.cameraId == cam.id })
-                                let url = track.flatMap { store.client?.resolveTrackURL($0) }
+                                let url: URL? = {
+                                    if let cid = track?.clipId, !cid.isEmpty {
+                                        let isPrimary = (cam.id == overviewCameras.first?.id)
+                                        let q = store.multiStreamQuality.queryValue(isPrimary: isPrimary)
+                                        return store.client?.streamURL(forClipId: cid, quality: q)
+                                    }
+                                    return track.flatMap { store.client?.resolveTrackURL($0) }
+                                }()
                                 Button {
                                     store.jumpToLive(cameraId: cam.id, multi: false)
                                 } label: {
@@ -61,7 +72,10 @@ struct OverviewView: View {
                                         label: cam.label,
                                         streamURL: url,
                                         badgeText: cam.id == "front" ? (store.isOnline ? "LIVE" : nil) : nil,
-                                        showLiveDot: true
+                                        showLiveDot: true,
+                                        recordedAt: track?.recordedAt,
+                                        compactTimestamp: true,
+                                        isActive: store.selectedTab == .overview && selectedEvent == nil
                                     )
                                 }
                                 .buttonStyle(.plain)

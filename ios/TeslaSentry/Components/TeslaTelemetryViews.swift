@@ -160,19 +160,17 @@ struct TeslaTelemetryClusterView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    // Right: Rotating Tesla steering wheel + degree angle
+                    // Right: Rotating Tesla steering wheel + exact degree angle
                     VStack(spacing: 3) {
                         TeslaSteeringWheelIcon(
                             angleDegrees: t.steeringAngle ?? 0,
                             autopilotActive: t.autopilotOn == true,
                             size: 34
                         )
-                        if let deg = t.steeringAngle {
-                            Text("\(Int(deg.rounded()))°")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
+                        Text(t.formattedSteeringAngle ?? "--°")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(t.steeringAngle != nil ? Color.primary : Color.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -199,13 +197,13 @@ struct TeslaTelemetryClusterView: View {
                 }
                 .frame(height: 3)
 
-                if t.autopilotOn == true || t.formattedGPS != nil {
+                if t.autopilotDisplayLabel != nil || t.formattedGPS != nil {
                     Divider()
                     HStack {
-                        if t.autopilotOn == true {
-                            Label("Autopilot", systemImage: "steeringwheel")
+                        if let apLabel = t.autopilotDisplayLabel {
+                            Label(apLabel, systemImage: "steeringwheel")
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.blue)
+                                .foregroundStyle(t.isAutopilotEngaged ? Color.blue : Color.secondary)
                         }
                         Spacer()
                         if let gps = t.formattedGPS {
@@ -262,15 +260,35 @@ struct TeslaVideoHUDView: View {
                     HStack(spacing: 4) {
                         TeslaSteeringWheelIcon(
                             angleDegrees: deg,
-                            autopilotActive: t.autopilotOn == true,
+                            autopilotActive: t.isAutopilotEngaged,
                             size: 22,
                             tintColor: .white
                         )
-                        Text("\(Int(deg.rounded()))°")
-                            .font(.system(size: 11, weight: .medium))
+                        Text(t.formattedSteeringAngle ?? "0.0°")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                             .monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.82))
+                            .foregroundStyle(.white)
                     }
+                }
+
+                if let apBadge = t.autopilotShortBadge {
+                    Text(apBadge)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.blue.opacity(0.92))
+                        .clipShape(Capsule())
+                }
+
+                if t.brakeActive == true {
+                    Text("制动")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.85))
+                        .clipShape(Capsule())
                 }
 
                 if t.turnSignal == "right" || t.turnSignal == "hazard" {
@@ -285,6 +303,96 @@ struct TeslaVideoHUDView: View {
             .background(Color.black.opacity(0.55))
             .clipShape(Capsule())
             .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 1))
+        }
+    }
+}
+
+/// Space-efficient single-row telemetry strip designed for dense multi-camera layouts.
+struct TeslaCompactTelemetryStrip: View {
+    let telemetry: VideoTelemetry?
+
+    var body: some View {
+        if let t = telemetry, t.hasData {
+            HStack(spacing: 10) {
+                // Gear
+                HStack(spacing: 2) {
+                    ForEach(["P", "R", "N", "D"], id: \.self) { g in
+                        let active = t.gear == g
+                        Text(g)
+                            .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? Color.primary : Color(.tertiaryLabel))
+                            .frame(width: 17, height: 20)
+                            .background(active ? Color(.systemGray5) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                }
+
+                if t.turnSignal == "left" || t.turnSignal == "hazard" {
+                    Image(systemName: "arrowtriangle.left.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.green)
+                }
+                if t.turnSignal == "right" || t.turnSignal == "hazard" {
+                    Image(systemName: "arrowtriangle.right.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.green)
+                }
+
+                Spacer(minLength: 4)
+
+                // Speed
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(t.speedKmh.map { "\(Int($0.rounded()))" } ?? "--")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                    Text("km/h")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+
+                if let apBadge = t.autopilotShortBadge {
+                    HStack(spacing: 3) {
+                        Image(systemName: "steeringwheel")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text(apBadge)
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(Color.blue)
+                    .clipShape(Capsule())
+                }
+
+                if t.brakeActive == true {
+                    Text("制动")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+
+                Spacer(minLength: 4)
+
+                // Steering wheel + numeric angle
+                HStack(spacing: 5) {
+                    TeslaSteeringWheelIcon(
+                        angleDegrees: t.steeringAngle ?? 0,
+                        autopilotActive: t.isAutopilotEngaged,
+                        size: 22
+                    )
+                    Text(t.formattedSteeringAngle ?? "--°")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(.systemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 @MainActor
 final class GatewayStore: ObservableObject {
@@ -9,16 +10,32 @@ final class GatewayStore: ObservableObject {
     @Published var events: [EventGroup] = []
     @Published var liveCapabilities: LiveCapabilities?
     @Published var liveSession: LiveSession?
+    @Published var pushStatus: GatewayPushStatus?
     @Published var isOnline: Bool = false
     @Published var isLoading: Bool = false
     @Published var errorMessage: String?
     @Published var selectedTab: RootTab = .overview
     @Published var livePreferredCameraId: String?
     @Published var livePreferMulti: Bool = true
+    @Published var multiStreamQuality: MultiStreamQuality {
+        didSet {
+            UserDefaults.standard.set(multiStreamQuality.rawValue, forKey: Self.multiQualityKey)
+        }
+    }
     @Published var deepLinkBanner: String?
+    @Published var pendingEventId: String?
+
+    private static let multiQualityKey = "shaoying.multi_stream_quality.v2"
+    private var lastSyncedPushToken: String?
 
     init() {
         self.pairedConfig = CredentialVault.load()
+        if let raw = UserDefaults.standard.string(forKey: Self.multiQualityKey),
+           let q = MultiStreamQuality(rawValue: raw) {
+            self.multiStreamQuality = q
+        } else {
+            self.multiStreamQuality = .smart
+        }
     }
 
     var client: GatewayClient? {
@@ -40,43 +57,90 @@ final class GatewayStore: ObservableObject {
         if let t = liveSession?.telemetry, t.hasData {
             return t
         }
-        if let first = events.first(where: { $0.hasTelemetry }), let t = first.telemetry, t.hasData {
-            return t
-        }
         return nil
     }
 
     var vehicleTitle: String {
-        device?.vehicleName ?? pairedConfig?.vehicleName ?? "我的 Tesla"
+        let raw = (device?.vehicleName ?? pairedConfig?.vehicleName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let placeholders: Set<String> = ["", "车库里的 Model Y", "我的 Tesla", "Tesla"]
+        if placeholders.contains(raw) {
+            return "哨影"
+        }
+        return raw
     }
 
     func refreshAll() async {
         guard let client else { return }
+        // Detach the network refresh from SwiftUI ScrollView `.refreshable` task cancellation
+        // so releasing pull-to-refresh never falsely flips the gateway to offline.
+        await Task { @MainActor in
+            await self.performRefresh(client: client)
+        }.value
+    }
+
+    private func performRefresh(client: GatewayClient) async {
         isLoading = true
         defer { isLoading = false }
         do {
-            async let devReq = client.fetchDevice()
-            async let stReq = client.fetchStorage()
-            async let evReq = client.fetchEvents()
-            async let liveReq = client.fetchLiveCapabilities()
-
-            let (dev, st, evs, caps) = try await (devReq, stReq, evReq, liveReq)
+            let dev = try await client.fetchDevice()
             self.device = dev
-            self.storage = st
-            self.events = evs
-            self.liveCapabilities = caps
             self.isOnline = dev.online
             self.errorMessage = nil
 
-            if caps.supported {
-                self.liveSession = try? await client.startLiveSession(cameraIds: caps.cameraIds)
-            } else {
-                self.liveSession = nil
+            async let stReq: StorageStatus? = try? await client.fetchStorage()
+            async let evReq: [EventGroup]? = try? await client.fetchEvents()
+            async let liveReq: LiveCapabilities? = try? await client.fetchLiveCapabilities()
+            async let pushReq: GatewayPushStatus? = try? await client.fetchPushStatus()
+
+            let (st, evs, caps, push) = await (stReq, evReq, liveReq, pushReq)
+            if let st { self.storage = st }
+            if let evs { self.events = evs }
+            if let caps {
+                self.liveCapabilities = caps
+                if caps.supported {
+                    self.liveSession = try? await client.startLiveSession(cameraIds: caps.cameraIds)
+                } else {
+                    self.liveSession = nil
+                }
             }
+            if let push { self.pushStatus = push }
+            await syncPushSubscriptionIfNeeded()
+        } catch is CancellationError {
+            return
         } catch {
             self.isOnline = false
             self.errorMessage = error.localizedDescription
         }
+    }
+
+    func syncPushSubscriptionIfNeeded(force: Bool = false) async {
+        guard let client,
+              let cred = PushNotificationManager.shared.relayCredential else {
+            return
+        }
+        if !force && lastSyncedPushToken == cred.pushToken {
+            return
+        }
+        do {
+            let status = try await client.registerPush(
+                pushToken: cred.pushToken,
+                relayURL: cred.relayURL,
+                deviceName: UIDevice.current.name
+            )
+            self.pushStatus = status
+            self.lastSyncedPushToken = cred.pushToken
+            PushNotificationManager.shared.statusMessage = "已同步推送令牌到 F50 网关"
+            PushNotificationManager.shared.lastError = nil
+        } catch {
+            PushNotificationManager.shared.lastError = "同步到网关失败：\(error.localizedDescription)"
+        }
+    }
+
+    func sendTestPush() async throws -> Int {
+        guard let client else { throw GatewayError.offline }
+        let sent = try await client.sendTestPush()
+        self.pushStatus = try? await client.fetchPushStatus()
+        return sent
     }
 
     func pair(baseURL: String, code: String, deviceName: String) async throws {
@@ -99,10 +163,16 @@ final class GatewayStore: ObservableObject {
         )
         CredentialVault.save(cfg)
         self.pairedConfig = cfg
+        self.lastSyncedPushToken = nil
         await refreshAll()
+        await syncPushSubscriptionIfNeeded(force: true)
     }
 
     func unpair() {
+        let currentClient = self.client
+        Task {
+            try? await currentClient?.unregisterPush()
+        }
         CredentialVault.clear()
         pairedConfig = nil
         device = nil
@@ -110,6 +180,8 @@ final class GatewayStore: ObservableObject {
         events = []
         liveCapabilities = nil
         liveSession = nil
+        pushStatus = nil
+        lastSyncedPushToken = nil
         isOnline = false
         errorMessage = nil
     }
@@ -120,7 +192,17 @@ final class GatewayStore: ObservableObject {
         selectedTab = .live
     }
 
+    func openEvent(id: String) {
+        guard !id.isEmpty else { return }
+        selectedTab = .events
+        pendingEventId = id
+    }
+
     func handleIncomingURL(_ url: URL, deviceName: String) async {
+        if let eventLink = EventDeepLink.parse(url) {
+            openEvent(id: eventLink.eventId)
+            return
+        }
         guard let link = PairingDeepLink.parse(url) else { return }
         deepLinkBanner = "正在自动配对网关..."
         do {

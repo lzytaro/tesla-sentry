@@ -70,6 +70,75 @@ struct VideoTelemetry: Codable, Equatable {
         let ew = lon >= 0 ? "E" : "W"
         return String(format: "%.2f°%@, %.2f°%@", abs(lat), ns, abs(lon), ew)
     }
+
+    var formattedSteeringAngle: String? {
+        guard let deg = steeringAngle else { return nil }
+        if abs(deg) < 0.05 { return "0.0°" }
+        return String(format: "%+.1f°", deg)
+    }
+
+    var isAutopilotEngaged: Bool {
+        if autopilotOn == true { return true }
+        switch autopilotMode?.lowercased() {
+        case "fsd", "autosteer", "tacc":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Short Tesla-style badge for HUD / compact strip ("FSD" / "AP" / "TACC") when engaged.
+    var autopilotShortBadge: String? {
+        switch autopilotMode?.lowercased() {
+        case "fsd":
+            return "FSD"
+        case "autosteer":
+            return "AP"
+        case "tacc":
+            return "TACC"
+        default:
+            return autopilotOn == true ? "AP" : nil
+        }
+    }
+
+    /// Descriptive Chinese label for cluster view ("FSD 智能辅助驾驶" / "AP 自动辅助转向" / "TACC 巡航" / "人工驾驶").
+    var autopilotDisplayLabel: String? {
+        switch autopilotMode?.lowercased() {
+        case "fsd":
+            return "FSD 智驾"
+        case "autosteer":
+            return "AP 辅助转向"
+        case "tacc":
+            return "TACC 巡航"
+        case "off":
+            return "人工驾驶"
+        default:
+            if autopilotOn == true { return "AP 智驾" }
+            if autopilotOn == false { return "人工驾驶" }
+            return nil
+        }
+    }
+}
+
+struct TimedTelemetry: Codable, Equatable {
+    let t: Double
+    let data: VideoTelemetry
+}
+
+struct ClipTelemetryResponse: Codable {
+    let clipId: String
+    let hasTelemetry: Bool
+    let durationSec: Double?
+    let telemetry: VideoTelemetry?
+    let timeline: [TimedTelemetry]?
+
+    enum CodingKeys: String, CodingKey {
+        case clipId = "clip_id"
+        case hasTelemetry = "has_telemetry"
+        case durationSec = "duration_sec"
+        case telemetry
+        case timeline
+    }
 }
 
 struct Clip: Codable, Identifiable, Equatable {
@@ -86,6 +155,7 @@ struct Clip: Codable, Identifiable, Equatable {
     let encrypted: Bool
     let status: String
     let triggerCamera: String?
+    let eventAt: Date?
     let telemetry: VideoTelemetry?
 
     enum CodingKeys: String, CodingKey {
@@ -102,7 +172,26 @@ struct Clip: Codable, Identifiable, Equatable {
         case encrypted
         case status
         case triggerCamera = "trigger_camera"
+        case eventAt = "event_at"
         case telemetry
+    }
+}
+
+struct EventSegment: Identifiable, Equatable {
+    let id: String
+    let startAt: Date
+    let endAt: Date
+    let clipsByCamera: [String: Clip]
+    let containsTrigger: Bool
+
+    private static let labelFmt: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        return df
+    }()
+
+    var label: String {
+        Self.labelFmt.string(from: startAt)
     }
 }
 
@@ -112,6 +201,7 @@ struct EventGroup: Codable, Identifiable, Equatable {
     let title: String
     let startAt: Date
     let endAt: Date
+    let eventAt: Date?
     let clipCount: Int
     let cameras: [CameraInfo]
     let triggerCamera: String?
@@ -127,6 +217,7 @@ struct EventGroup: Codable, Identifiable, Equatable {
         case title
         case startAt = "start_at"
         case endAt = "end_at"
+        case eventAt = "event_at"
         case clipCount = "clip_count"
         case cameras
         case triggerCamera = "trigger_camera"
@@ -148,8 +239,88 @@ struct EventGroup: Codable, Identifiable, Equatable {
         return orderedCameras.first?.id ?? "front"
     }
 
+    /// Groups multi-minute clips (e.g. 3 minutes cached around a Sentry trigger) into aligned
+    /// chronological 1-minute segments, marking which segment contains the exact event.json trigger.
+    var segments: [EventSegment] {
+        guard let clips, !clips.isEmpty else { return [] }
+        let ready = clips.filter { $0.status == "ready" }
+        let pool = ready.isEmpty ? clips : ready
+        let sorted = pool.sorted { $0.startAt < $1.startAt }
+
+        var buckets: [(startAt: Date, endAt: Date, map: [String: Clip])] = []
+        for clip in sorted {
+            if let idx = buckets.firstIndex(where: { abs($0.startAt.timeIntervalSince(clip.startAt)) <= 12 }) {
+                if buckets[idx].map[clip.camera] == nil {
+                    buckets[idx].map[clip.camera] = clip
+                }
+                if clip.startAt < buckets[idx].startAt { buckets[idx].startAt = clip.startAt }
+                if clip.endAt > buckets[idx].endAt { buckets[idx].endAt = clip.endAt }
+            } else {
+                buckets.append((startAt: clip.startAt, endAt: clip.endAt, map: [clip.camera: clip]))
+            }
+        }
+
+        let trigger = effectiveEventAt
+        return buckets.enumerated().map { idx, b in
+            let hasTrig: Bool
+            if let trigger {
+                hasTrig = trigger >= b.startAt.addingTimeInterval(-1) && trigger <= b.endAt.addingTimeInterval(2)
+            } else {
+                hasTrig = false
+            }
+            return EventSegment(
+                id: "seg-\(idx)-\(Int(b.startAt.timeIntervalSince1970))",
+                startAt: b.startAt,
+                endAt: b.endAt,
+                clipsByCamera: b.map,
+                containsTrigger: hasTrig
+            )
+        }
+    }
+
+    var effectiveEventAt: Date? {
+        eventAt ?? clips?.compactMap(\.eventAt).first
+    }
+
+    /// Selects the segment containing the sentry trigger (if known), else the segment closest to it, else newest.
+    var defaultSegment: EventSegment? {
+        let segs = segments
+        guard !segs.isEmpty else { return nil }
+        if let hit = segs.first(where: { $0.containsTrigger }) {
+            return hit
+        }
+        if let trigger = effectiveEventAt {
+            return segs.min { a, b in
+                let midA = a.startAt.addingTimeInterval(a.endAt.timeIntervalSince(a.startAt) / 2)
+                let midB = b.startAt.addingTimeInterval(b.endAt.timeIntervalSince(b.startAt) / 2)
+                return abs(midA.timeIntervalSince(trigger)) < abs(midB.timeIntervalSince(trigger))
+            }
+        }
+        return segs.last
+    }
+
     func clip(for cameraId: String) -> Clip? {
-        clips?.first(where: { $0.camera == cameraId })
+        alignedClipsByCamera()[cameraId] ?? clips?.first(where: { $0.camera == cameraId && $0.status == "ready" }) ?? clips?.first(where: { $0.camera == cameraId })
+    }
+
+    /// Selects one ready clip per camera aligned to the trigger-containing minute (or newest minute).
+    func alignedClipsByCamera() -> [String: Clip] {
+        if let def = defaultSegment {
+            return def.clipsByCamera
+        }
+        guard let clips, !clips.isEmpty else { return [:] }
+        let ready = clips.filter { $0.status == "ready" }
+        let pool = ready.isEmpty ? clips : ready
+        guard let anchor = pool.map(\.startAt).max() else { return [:] }
+
+        var result: [String: Clip] = [:]
+        for cam in orderedCameras {
+            let camClips = pool.filter { $0.camera == cam.id }
+            if let aligned = camClips.min(by: { abs($0.startAt.timeIntervalSince(anchor)) < abs($1.startAt.timeIntervalSince(anchor)) }) {
+                result[cam.id] = aligned
+            }
+        }
+        return result
     }
 }
 
@@ -258,6 +429,7 @@ struct LiveStreamTrack: Codable, Identifiable {
     let label: String
     let streamUrl: String
     let clipId: String?
+    let recordedAt: Date?
     let available: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -265,6 +437,7 @@ struct LiveStreamTrack: Codable, Identifiable {
         case label
         case streamUrl = "stream_url"
         case clipId = "clip_id"
+        case recordedAt = "recorded_at"
         case available
     }
 }
@@ -373,4 +546,99 @@ struct PairingDeepLink: Equatable {
         let port = dict["port"] ?? "8080"
         return PairingDeepLink(baseURL: "\(scheme)://\(host):\(port)", code: code)
     }
+}
+
+struct EventDeepLink: Equatable {
+    let eventId: String
+
+    /// Parses URLs of form:
+    /// shaoying://event/<event_id> or shaoying://event?id=<event_id>
+    static func parse(_ url: URL) -> EventDeepLink? {
+        guard url.scheme?.lowercased() == "shaoying",
+              url.host?.lowercased() == "event" else {
+            return nil
+        }
+        let pathId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !pathId.isEmpty {
+            return EventDeepLink(eventId: pathId)
+        }
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let id = comps.queryItems?.first(where: { $0.name.lowercased() == "id" || $0.name.lowercased() == "event_id" })?.value,
+           !id.isEmpty {
+            return EventDeepLink(eventId: id)
+        }
+        return nil
+    }
+}
+
+struct PushRelayCredential: Codable, Equatable {
+    let tokenId: String
+    let pushToken: String
+    let revokeSecret: String
+    let relayURL: String
+    let env: String
+    let registeredAt: Date
+}
+
+struct PushRelayRegisterResponse: Codable {
+    let tokenId: String
+    let pushToken: String
+    let revokeSecret: String
+    let env: String
+
+    enum CodingKeys: String, CodingKey {
+        case tokenId = "token_id"
+        case pushToken = "push_token"
+        case revokeSecret = "revoke_secret"
+        case env
+    }
+}
+
+struct GatewayPushSubscription: Codable, Identifiable, Equatable {
+    var id: String { clientId }
+    let clientId: String
+    let deviceName: String
+    let relayURL: String
+    let enabled: Bool
+    let updatedAt: Date
+    let lastPushAt: Date?
+    let lastError: String?
+
+    enum CodingKeys: String, CodingKey {
+        case clientId = "client_id"
+        case deviceName = "device_name"
+        case relayURL = "relay_url"
+        case enabled
+        case updatedAt = "updated_at"
+        case lastPushAt = "last_push_at"
+        case lastError = "last_error"
+    }
+}
+
+struct GatewayPushStatus: Codable, Equatable {
+    let enabled: Bool
+    let defaultRelayURL: String?
+    let activeCount: Int
+    let totalNotified: Int
+    let lastPushAt: Date?
+    let lastError: String?
+    let subscriptions: [GatewayPushSubscription]
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case defaultRelayURL = "default_relay_url"
+        case activeCount = "active_count"
+        case totalNotified = "total_notified"
+        case lastPushAt = "last_push_at"
+        case lastError = "last_error"
+        case subscriptions
+    }
+}
+
+struct PushTestResponse: Codable {
+    let sent: Int
+}
+
+struct SimpleOKResponse: Codable {
+    let ok: Bool
 }

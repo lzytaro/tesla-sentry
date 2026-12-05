@@ -47,4 +47,37 @@ final class TeslaSentryTests: XCTestCase {
         XCTAssertEqual(parsed.baseURL, "http://100.64.0.10:8080")
         XCTAssertEqual(parsed.code, "8492-3107")
     }
+
+    @MainActor
+    func testPlaybackQualityChannelResolution() throws {
+        let fullURL = try XCTUnwrap(URL(string: "http://127.0.0.1:8080/api/v1/clips/c1/stream"))
+        let previewURL = try XCTUnwrap(URL(string: "http://127.0.0.1:8080/api/v1/clips/c1/stream?quality=preview"))
+        let channel = PlaybackChannel(
+            id: "front",
+            label: "前视",
+            streamURL: fullURL,
+            previewStreamURL: previewURL,
+            clipId: "c1",
+            recordedAt: nil,
+            isTrigger: false
+        )
+
+        XCTAssertEqual(channel.effectiveURL(isMultiMode: true, quality: .smart, isPrimary: true), fullURL)
+        XCTAssertEqual(channel.effectiveURL(isMultiMode: true, quality: .smart, isPrimary: false), previewURL)
+        XCTAssertEqual(channel.effectiveURL(isMultiMode: true, quality: .full, isPrimary: false), fullURL)
+        XCTAssertEqual(channel.effectiveURL(isMultiMode: true, quality: .preview, isPrimary: true), previewURL)
+        XCTAssertEqual(channel.effectiveURL(isMultiMode: false, quality: .preview, isPrimary: false), fullURL)
+        XCTAssertNil(MultiStreamQuality.smart.queryValue(isPrimary: true))
+        XCTAssertEqual(MultiStreamQuality.smart.queryValue(isPrimary: false), "preview")
+        XCTAssertNil(MultiStreamQuality.full.queryValue(isPrimary: false))
+        XCTAssertEqual(MultiStreamQuality.preview.queryValue(isPrimary: true), "preview")
+
+        let controller = MultiCameraPlaybackController()
+        XCTAssertEqual(controller.streamQuality, .smart)
+        controller.setStreamQuality(.full)
+        XCTAssertEqual(controller.streamQuality, .full)
+        controller.setStreamQuality(.preview)
+        XCTAssertEqual(controller.streamQuality, .preview)
+        controller.teardown()
+    }
 }
