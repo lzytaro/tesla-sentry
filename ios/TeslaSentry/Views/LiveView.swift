@@ -92,6 +92,14 @@ struct LiveView: View {
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if let speed = controller.downloadSpeedText {
+                            let speedColor: Color = controller.downloadBytesPerSec < 1024 ? .secondary : .blue
+                            Text("↓ \(speed)")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(speedColor)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer()
                     if controller.isMultiMode {

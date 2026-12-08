@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import Darwin
 import Foundation
 import SwiftUI
 
@@ -109,6 +110,8 @@ final class MultiCameraPlaybackController: ObservableObject {
     @Published var totalActiveChannelCount: Int = 0
     @Published var bufferingLabel: String? = nil
     @Published var bufferedFraction: Double = 0
+    @Published var downloadBytesPerSec: Double = 0
+    @Published var downloadSpeedText: String? = nil
 
     var loopPlayback: Bool = false
     var onClipEnded: (() -> Void)?
@@ -121,11 +124,27 @@ final class MultiCameraPlaybackController: ObservableObject {
     private var lastLeadByChannel: [String: Double] = [:]
     private var lastProgressAt: [String: Date] = [:]
     private var startedConnectAt: [String: Date] = [:]
+    private var pendingSeekSec: [String: Double] = [:]
+    private var lastAccessLogBytes: [String: Int64] = [:]
+    private var lastAccessLogSampleAt: Date = .distantPast
+    private var speedSampler = NetworkInterfaceSpeedSampler()
+    private var smoothedSpeedBps: Double = 0
     private var lastDriftSyncAt: Date = .distantPast
     private var lastBarrierReleaseAt: Date = .distantPast
     private var coordinatorTask: Task<Void, Never>?
     private var staggerTask: Task<Void, Never>?
     private var pendingSecondaryIds: Set<String> = []
+
+    static func formatSpeed(_ bytesPerSec: Double) -> String {
+        guard bytesPerSec.isFinite && bytesPerSec > 0 else { return "0 KB/s" }
+        if bytesPerSec < 1024 {
+            return bytesPerSec < 512 ? "0 KB/s" : "1 KB/s"
+        }
+        if bytesPerSec < 1_048_576 {
+            return "\(Int((bytesPerSec / 1024).rounded())) KB/s"
+        }
+        return String(format: "%.1f MB/s", bytesPerSec / 1_048_576)
+    }
 
     private var readyBufferLeadSec: Double {
         if !isMultiMode { return 0.9 }
@@ -339,6 +358,9 @@ final class MultiCameraPlaybackController: ObservableObject {
         isPlaying = false
         setPublishedIfChanged(\.isBarrierBuffering, false)
         setPublishedIfChanged(\.bufferingLabel, nil)
+        setPublishedIfChanged(\.downloadBytesPerSec, 0)
+        setPublishedIfChanged(\.downloadSpeedText, nil)
+        smoothedSpeedBps = 0
         for p in players.values where p.rate != 0 {
             p.pause()
         }
@@ -444,11 +466,18 @@ final class MultiCameraPlaybackController: ObservableObject {
         lastLeadByChannel.removeAll()
         lastProgressAt.removeAll()
         startedConnectAt.removeAll()
+        pendingSeekSec.removeAll()
+        lastAccessLogBytes.removeAll()
+        lastAccessLogSampleAt = .distantPast
+        speedSampler.reset()
+        smoothedSpeedBps = 0
         lastBarrierReleaseAt = .distantPast
         isBarrierBuffering = false
         bufferingLabel = nil
         overallLoadProgress = 0
         bufferedFraction = 0
+        downloadBytesPerSec = 0
+        downloadSpeedText = nil
         masterCameraId = nil
     }
 
@@ -650,6 +679,8 @@ final class MultiCameraPlaybackController: ObservableObject {
         lastLeadByChannel.removeValue(forKey: id)
         lastProgressAt.removeValue(forKey: id)
         startedConnectAt.removeValue(forKey: id)
+        pendingSeekSec.removeValue(forKey: id)
+        lastAccessLogBytes.removeValue(forKey: id)
     }
 
     private func rebuildSinglePlayer(cameraId: String, url: URL, seekTo startSec: Double) {
@@ -663,6 +694,7 @@ final class MultiCameraPlaybackController: ObservableObject {
             AVURLAssetPreferPreciseDurationAndTimingKey: false
         ])
         let item = AVPlayerItem(asset: asset)
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         if !isMultiMode {
             item.preferredForwardBufferDuration = 5.0
         } else {
@@ -684,20 +716,26 @@ final class MultiCameraPlaybackController: ObservableObject {
         players[cameraId] = p
         loadedURLs[cameraId] = url
         lastLeadByChannel[cameraId] = 0
+        lastAccessLogBytes[cameraId] = 0
         let now = Date()
         lastProgressAt[cameraId] = now
         startedConnectAt[cameraId] = now
 
         if startSec > 0.25 {
-            let cm = CMTime(seconds: startSec, preferredTimescale: 600)
-            p.seek(to: cm, toleranceBefore: CMTime(seconds: 0.25, preferredTimescale: 600), toleranceAfter: CMTime(seconds: 0.25, preferredTimescale: 600))
+            pendingSeekSec[cameraId] = startSec
+        } else {
+            pendingSeekSec.removeValue(forKey: cameraId)
+            // Start prefetching immediately when playing so iOS AVPlayer never stalls in paused-no-download state!
+            if isPlaying && !isScrubbing {
+                startPlayerDownloading(p)
+            }
         }
 
         statusObservers[cameraId] = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             let status = observedItem.status
             let errMsg = observedItem.error?.localizedDescription
             Task { @MainActor [weak self] in
-                guard let self, self.players[cameraId]?.currentItem === observedItem else { return }
+                guard let self, let player = self.players[cameraId], player.currentItem === observedItem else { return }
                 switch status {
                 case .readyToPlay:
                     self.retryCounts[cameraId] = 0
@@ -707,11 +745,33 @@ final class MultiCameraPlaybackController: ObservableObject {
                         self.duration = d
                         self.recomputeEventMarkerOffset()
                     }
-                    if self.isPrimaryCamera(cameraId) {
-                        self.launchPendingSecondaryPlayers()
+                    if let targetSec = self.pendingSeekSec.removeValue(forKey: cameraId), targetSec > 0.25 {
+                        let clamped = (d.isFinite && d > 0) ? min(max(0, targetSec), max(0, d - 0.3)) : targetSec
+                        let cm = CMTime(seconds: clamped, preferredTimescale: 600)
+                        let tol = CMTime(seconds: 0.25, preferredTimescale: 600)
+                        player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+                            Task { @MainActor [weak self] in
+                                guard let self, let curP = self.players[cameraId], curP === player else { return }
+                                if self.isPlaying && !self.isScrubbing {
+                                    self.startPlayerDownloading(curP)
+                                }
+                                if self.isPrimaryCamera(cameraId) {
+                                    self.launchPendingSecondaryPlayers()
+                                }
+                                self.evaluateBarrierAndSync()
+                            }
+                        }
+                    } else {
+                        if self.isPlaying && !self.isScrubbing {
+                            self.startPlayerDownloading(player)
+                        }
+                        if self.isPrimaryCamera(cameraId) {
+                            self.launchPendingSecondaryPlayers()
+                        }
+                        self.evaluateBarrierAndSync()
                     }
-                    self.evaluateBarrierAndSync()
                 case .failed:
+                    self.pendingSeekSec.removeValue(forKey: cameraId)
                     if self.isPrimaryCamera(cameraId) {
                         self.launchPendingSecondaryPlayers()
                     }
@@ -719,6 +779,16 @@ final class MultiCameraPlaybackController: ObservableObject {
                 default:
                     break
                 }
+            }
+        }
+    }
+
+    private func startPlayerDownloading(_ player: AVPlayer) {
+        if abs(player.rate - playbackRate) > 0.01 || player.timeControlStatus == .paused {
+            if playbackRate == 1.0 {
+                player.play()
+            } else {
+                player.rate = playbackRate
             }
         }
     }
@@ -756,6 +826,8 @@ final class MultiCameraPlaybackController: ObservableObject {
     }
 
     private func coordinatorTick() {
+        let now = Date()
+        sampleTransferSpeed(now: now)
         guard !isScrubbing else { return }
 
         if isPlaying && !isBarrierBuffering, let mid = pickMasterCameraId(), let master = players[mid], master.currentItem?.status == .readyToPlay {
@@ -767,6 +839,58 @@ final class MultiCameraPlaybackController: ObservableObject {
         }
 
         evaluateBarrierAndSync()
+    }
+
+    private func sampleTransferSpeed(now: Date) {
+        let dt = now.timeIntervalSince(lastAccessLogSampleAt)
+        var accessLogDeltaBytes: Int64 = 0
+        var observedBitrateSum: Double = 0
+
+        for id in activeCameraIds {
+            guard let item = players[id]?.currentItem, let events = item.accessLog()?.events, !events.isEmpty else {
+                continue
+            }
+            let totalBytes = events.reduce(Int64(0)) { $0 + max(0, $1.numberOfBytesTransferred) }
+            let prev = lastAccessLogBytes[id] ?? 0
+            if totalBytes > prev {
+                accessLogDeltaBytes += (totalBytes - prev)
+                lastAccessLogBytes[id] = totalBytes
+                lastProgressAt[id] = now
+            } else if prev == 0 && totalBytes > 0 {
+                lastAccessLogBytes[id] = totalBytes
+            }
+            if let last = events.last, last.observedBitrate > 0, last.observedBitrate.isFinite {
+                observedBitrateSum += last.observedBitrate
+            }
+        }
+        lastAccessLogSampleAt = now
+
+        let ifaceBps = speedSampler.sampleBytesPerSec(now: now)
+        var instantBps: Double = 0
+
+        if dt > 0.1 && dt < 5.0 && accessLogDeltaBytes > 0 {
+            instantBps = Double(accessLogDeltaBytes) / dt
+        } else if ifaceBps > 0 {
+            instantBps = ifaceBps
+        } else if observedBitrateSum > 0 && isBarrierBuffering {
+            instantBps = observedBitrateSum / 8.0
+        }
+
+        if !isPlaying {
+            smoothedSpeedBps = 0
+            setPublishedIfChanged(\.downloadBytesPerSec, 0)
+            setPublishedIfChanged(\.downloadSpeedText, nil)
+            return
+        }
+
+        if smoothedSpeedBps <= 0 {
+            smoothedSpeedBps = instantBps
+        } else {
+            smoothedSpeedBps = instantBps * 0.65 + smoothedSpeedBps * 0.35
+        }
+        let rounded = smoothedSpeedBps < 512 ? 0 : smoothedSpeedBps
+        setPublishedIfChanged(\.downloadBytesPerSec, rounded)
+        setPublishedIfChanged(\.downloadSpeedText, Self.formatSpeed(rounded))
     }
 
     private func evaluateBarrierAndSync() {
@@ -863,9 +987,15 @@ final class MultiCameraPlaybackController: ObservableObject {
             }
 
             // item.status == .readyToPlay: safe to inspect duration & loadedTimeRanges on MainActor.
-            let (leadSec, maxEndSec) = bufferMetrics(for: item, at: currentTime)
+            let playerSec = CMTimeGetSeconds(p.currentTime())
+            let evalTime = (playerSec.isFinite && playerSec >= 0 && pendingSeekSec[id] == nil) ? playerSec : currentTime
+            let (leadAtPlayer, maxEndA) = bufferMetrics(for: item, at: evalTime)
+            let (leadAtMaster, maxEndB) = bufferMetrics(for: item, at: currentTime)
+            let leadSec = max(leadAtPlayer, leadAtMaster)
+            let maxEndSec = max(maxEndA, maxEndB)
             let prevLead = lastLeadByChannel[id] ?? 0
-            if leadSec > prevLead + 0.05 || p.timeControlStatus == .playing {
+            let activelyDownloading = (p.timeControlStatus == .waitingToPlayAtSpecifiedRate && downloadBytesPerSec >= 16_384)
+            if leadSec > prevLead + 0.05 || p.timeControlStatus == .playing || activelyDownloading {
                 lastProgressAt[id] = now
             }
             lastLeadByChannel[id] = leadSec
@@ -887,8 +1017,9 @@ final class MultiCameraPlaybackController: ObservableObject {
                 chCurrentlyPlaying = false
             }
 
-            let hasEnoughToRelease = nearEnd || item.isPlaybackLikelyToKeepUp || leadSec >= chReadyLead
-            let hasEnoughToContinue = nearEnd || (
+            let isRendering = (p.timeControlStatus == .playing)
+            let hasEnoughToRelease = nearEnd || isRendering || item.isPlaybackLikelyToKeepUp || leadSec >= chReadyLead
+            let hasEnoughToContinue = nearEnd || isRendering || (
                 (inReleaseGrace || p.timeControlStatus != .waitingToPlayAtSpecifiedRate) &&
                 (leadSec >= chLowLead || item.isPlaybackLikelyToKeepUp)
             )
@@ -964,10 +1095,17 @@ final class MultiCameraPlaybackController: ObservableObject {
         if !barrierSatisfied {
             if !isBarrierBuffering {
                 isBarrierBuffering = true
-                for id in healthyActiveCameraIds {
-                    if let p = players[id], p.rate != 0 {
-                        p.pause()
-                    }
+            }
+            // CRITICAL: NEVER pause a player that is still buffering! On iOS, pausing an AVPlayer
+            // halts progressive MP4 mdat prefetching and deadlocks loadedTimeRanges at 0s (15%).
+            // Only hold already-ready sibling players paused at the lockstep barrier.
+            for id in healthyActiveCameraIds {
+                guard let p = players[id], pendingSeekSec[id] == nil else { continue }
+                let ready = chReadyMap[id] ?? false
+                if isMultiMode && !nonBlockingAux && ready {
+                    if p.rate != 0 { p.pause() }
+                } else {
+                    startPlayerDownloading(p)
                 }
             }
             let pct = Int((quantizedProg * 100).rounded())
@@ -998,11 +1136,12 @@ final class MultiCameraPlaybackController: ObservableObject {
             var playingStates = channelStates
             let syncTarget = CMTime(seconds: currentTime, preferredTimescale: 600)
             for id in healthyActiveCameraIds {
-                guard let p = players[id], p.currentItem?.status == .readyToPlay else { continue }
+                guard let p = players[id], p.currentItem?.status == .readyToPlay, pendingSeekSec[id] == nil else { continue }
                 let isPrimary = (id == primaryId)
                 let ready = chReadyMap[id] ?? false
                 if !ready && !isPrimary {
-                    if p.rate != 0 { p.pause() }
+                    // Keep auxiliary player actively downloading (never pause-deadlock!), just don't mark .playing yet.
+                    startPlayerDownloading(p)
                     continue
                 }
                 let secs = CMTimeGetSeconds(p.currentTime())
@@ -1208,5 +1347,63 @@ final class MultiCameraPlaybackController: ObservableObject {
             }
         }
         currentTelemetry = timeline[best].data
+    }
+}
+
+/// Samples real-time downstream throughput on physical Wi-Fi (`en*`) and cellular (`pdp_ip*`)
+/// interfaces via POSIX `getifaddrs` (excluding `utun*` so Tailscale traffic is never double-counted).
+struct NetworkInterfaceSpeedSampler {
+    private var prevBytesByIface: [String: UInt32] = [:]
+    private var prevSampleAt: Date?
+
+    mutating func reset() {
+        prevBytesByIface.removeAll()
+        prevSampleAt = nil
+    }
+
+    mutating func sampleBytesPerSec(now: Date) -> Double {
+        let current = readPhysicalRxBytes()
+        defer {
+            prevBytesByIface = current
+            prevSampleAt = now
+        }
+        guard let prevAt = prevSampleAt else { return 0 }
+        let dt = now.timeIntervalSince(prevAt)
+        guard dt > 0.1 && dt < 5.0 else { return 0 }
+
+        var deltaBytes: UInt64 = 0
+        for (name, curr) in current {
+            guard let prev = prevBytesByIface[name] else { continue }
+            if curr >= prev {
+                deltaBytes &+= UInt64(curr - prev)
+            } else {
+                // 32-bit ifi_ibytes counter wraparound
+                deltaBytes &+= (UInt64(UInt32.max) - UInt64(prev)) + UInt64(curr) + 1
+            }
+        }
+        return Double(deltaBytes) / dt
+    }
+
+    private func readPhysicalRxBytes() -> [String: UInt32] {
+        var result: [String: UInt32] = [:]
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return result }
+        defer { freeifaddrs(ifaddr) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            defer { ptr = current.pointee.ifa_next }
+            guard let addr = current.pointee.ifa_addr,
+                  addr.pointee.sa_family == UInt8(AF_LINK),
+                  let data = current.pointee.ifa_data else {
+                continue
+            }
+            let name = String(cString: current.pointee.ifa_name)
+            // Count only physical NICs (Wi-Fi en* & cellular pdp_ip*) to avoid double-counting Tailscale utun*.
+            guard name.hasPrefix("en") || name.hasPrefix("pdp_ip") else { continue }
+            let ifData = data.assumingMemoryBound(to: if_data.self).pointee
+            result[name] = ifData.ifi_ibytes
+        }
+        return result
     }
 }

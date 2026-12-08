@@ -190,11 +190,20 @@ struct FullscreenCameraViewer: View {
                         .clipShape(Capsule())
                     }
                 }
-                if let ts = controller.formattedWallTime(compact: false, full: true) {
-                    Text(ts)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.88))
+                HStack(spacing: 8) {
+                    if let ts = controller.formattedWallTime(compact: false, full: true) {
+                        Text(ts)
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.88))
+                    }
+                    if let speed = controller.downloadSpeedText {
+                        Text("↓ \(speed)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(controller.downloadBytesPerSec < 1024 ? .white.opacity(0.65) : .green)
+                            .lineLimit(1)
+                    }
                 }
             }
 

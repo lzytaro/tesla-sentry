@@ -429,9 +429,18 @@ struct SyncBufferingBannerView: View {
                         }
                     }
                 }
-                ProgressView(value: controller.overallLoadProgress, total: 1.0)
-                    .tint(.blue)
-                    .frame(maxWidth: 220)
+                HStack(spacing: 8) {
+                    ProgressView(value: controller.overallLoadProgress, total: 1.0)
+                        .tint(.blue)
+                        .frame(maxWidth: 180)
+                    if let speed = controller.downloadSpeedText {
+                        Text("↓ \(speed)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(controller.downloadBytesPerSec < 1024 ? .orange : .green)
+                            .lineLimit(1)
+                    }
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)

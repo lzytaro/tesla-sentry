@@ -78,6 +78,9 @@ final class TeslaSentryTests: XCTestCase {
         XCTAssertEqual(controller.streamQuality, .full)
         controller.setStreamQuality(.preview)
         XCTAssertEqual(controller.streamQuality, .preview)
+        XCTAssertEqual(MultiCameraPlaybackController.formatSpeed(0), "0 KB/s")
+        XCTAssertEqual(MultiCameraPlaybackController.formatSpeed(420 * 1024), "420 KB/s")
+        XCTAssertEqual(MultiCameraPlaybackController.formatSpeed(1.5 * 1024 * 1024), "1.5 MB/s")
         controller.teardown()
     }
 }

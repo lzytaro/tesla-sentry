@@ -48,6 +48,14 @@ struct PlaybackControlBar: View {
                     .buttonStyle(.plain)
                 }
 
+                if let speed = controller.downloadSpeedText {
+                    Text("↓ \(speed)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(controller.downloadBytesPerSec < 1024 ? secondaryFG : (darkStyle ? .green : .blue))
+                        .lineLimit(1)
+                }
+
                 if controller.isBarrierBuffering {
                     Text("缓冲 \(Int((controller.overallLoadProgress * 100).rounded()))%")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
