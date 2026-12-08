@@ -197,13 +197,14 @@ struct FullscreenCameraViewer: View {
                             .monospacedDigit()
                             .foregroundStyle(.white.opacity(0.88))
                     }
-                    if let speed = controller.downloadSpeedText {
-                        Text("↓ \(speed)")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(controller.downloadBytesPerSec < 1024 ? .white.opacity(0.65) : .green)
-                            .lineLimit(1)
-                    }
+                    NetworkStatsPillView(
+                        speedText: controller.downloadSpeedText ?? "0 KB/s",
+                        speedBytesPerSec: controller.downloadBytesPerSec,
+                        latencyMs: controller.latencyMs,
+                        latencyLabelOverride: controller.latencyText,
+                        darkStyle: true,
+                        showBackground: true
+                    )
                 }
             }
 

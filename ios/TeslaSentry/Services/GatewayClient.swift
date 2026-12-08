@@ -58,6 +58,24 @@ final class GatewayClient {
         try await request(path: "/api/v1/device")
     }
 
+    /// Measures real-time HTTP round-trip latency (ms) against the lightweight in-memory /api/v1/health endpoint.
+    func measureLatencyMs(timeoutSec: TimeInterval = 4.0) async -> Int? {
+        let url = baseURL.appendingPathComponent("/api/v1/health")
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutSec)
+        req.httpMethod = "GET"
+        let start = CFAbsoluteTimeGetCurrent()
+        do {
+            let (_, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+            return max(1, Int(elapsedMs.rounded()))
+        } catch {
+            return nil
+        }
+    }
+
     func fetchStorage() async throws -> StorageStatus {
         try await request(path: "/api/v1/storage")
     }

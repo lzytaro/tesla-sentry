@@ -24,9 +24,14 @@ final class GatewayStore: ObservableObject {
     }
     @Published var deepLinkBanner: String?
     @Published var pendingEventId: String?
+    @Published var networkSpeedBytesPerSec: Double = 0
+    @Published var networkSpeedText: String = "0 KB/s"
+    @Published var networkLatencyMs: Int? = nil
 
     private static let multiQualityKey = "shaoying.multi_stream_quality.v2"
     private var lastSyncedPushToken: String?
+    private var networkSpeedSampler = NetworkInterfaceSpeedSampler()
+    private var smoothedNetworkSpeedBps: Double = 0
 
     init() {
         self.pairedConfig = CredentialVault.load()
@@ -76,6 +81,46 @@ final class GatewayStore: ObservableObject {
         await Task { @MainActor in
             await self.performRefresh(client: client)
         }.value
+    }
+
+    /// Runs while the app is foregrounded and paired: samples downstream network speed every 1s
+    /// and probes gateway HTTP RTT latency every 3s without blocking UI or video playback.
+    func runNetworkMonitorLoop() async {
+        networkSpeedSampler.reset()
+        smoothedNetworkSpeedBps = 0
+        var tick = 0
+        var isProbingLatency = false
+
+        while !Task.isCancelled {
+            let now = Date()
+            let instantBps = networkSpeedSampler.sampleBytesPerSec(now: now)
+            if smoothedNetworkSpeedBps <= 0 {
+                smoothedNetworkSpeedBps = instantBps
+            } else {
+                smoothedNetworkSpeedBps = instantBps * 0.65 + smoothedNetworkSpeedBps * 0.35
+            }
+            let clamped = smoothedNetworkSpeedBps < 512 ? 0 : smoothedNetworkSpeedBps
+            let formatted = MultiCameraPlaybackController.formatSpeed(clamped)
+            if abs(networkSpeedBytesPerSec - clamped) >= 512 || networkSpeedText != formatted {
+                networkSpeedBytesPerSec = clamped
+                networkSpeedText = formatted
+            }
+
+            if tick % 3 == 0, !isProbingLatency, let activeClient = self.client {
+                isProbingLatency = true
+                Task { @MainActor [weak self] in
+                    let ms = await activeClient.measureLatencyMs(timeoutSec: 3.5)
+                    guard let self else { return }
+                    if self.networkLatencyMs != ms {
+                        self.networkLatencyMs = ms
+                    }
+                    isProbingLatency = false
+                }
+            }
+
+            tick += 1
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
     }
 
     private func performRefresh(client: GatewayClient) async {
@@ -184,6 +229,11 @@ final class GatewayStore: ObservableObject {
         lastSyncedPushToken = nil
         isOnline = false
         errorMessage = nil
+        networkSpeedBytesPerSec = 0
+        networkSpeedText = "0 KB/s"
+        networkLatencyMs = nil
+        networkSpeedSampler.reset()
+        smoothedNetworkSpeedBps = 0
     }
 
     func jumpToLive(cameraId: String?, multi: Bool) {

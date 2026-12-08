@@ -32,6 +32,7 @@ struct TeslaSentryApp: App {
 
 struct RootView: View {
     @EnvironmentObject private var store: GatewayStore
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -58,6 +59,10 @@ struct RootView: View {
                     }
                     .task {
                         await store.refreshAll()
+                    }
+                    .task(id: "\(store.pairedConfig?.baseURL ?? "")|\(scenePhase == .active)") {
+                        guard scenePhase == .active, store.pairedConfig != nil else { return }
+                        await store.runNetworkMonitorLoop()
                     }
                 }
             }

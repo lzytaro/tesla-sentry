@@ -34,6 +34,13 @@ struct DeviceView: View {
                     }
                     LabeledContent("设备名称", value: store.device?.displayName ?? "F50 网关")
                     LabeledContent("远程地址", value: store.pairedConfig?.tailnetAddress ?? "--")
+                    LabeledContent("实时网络") {
+                        NetworkStatsPillView(
+                            speedText: store.networkSpeedText,
+                            speedBytesPerSec: store.networkSpeedBytesPerSec,
+                            latencyMs: store.networkLatencyMs
+                        )
+                    }
                     LabeledContent("软件版本", value: store.device.map { "v\($0.version)" } ?? "--")
                 }
 

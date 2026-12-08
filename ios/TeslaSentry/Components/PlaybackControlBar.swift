@@ -48,13 +48,14 @@ struct PlaybackControlBar: View {
                     .buttonStyle(.plain)
                 }
 
-                if let speed = controller.downloadSpeedText {
-                    Text("↓ \(speed)")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(controller.downloadBytesPerSec < 1024 ? secondaryFG : (darkStyle ? .green : .blue))
-                        .lineLimit(1)
-                }
+                NetworkStatsPillView(
+                    speedText: controller.downloadSpeedText ?? "0 KB/s",
+                    speedBytesPerSec: controller.downloadBytesPerSec,
+                    latencyMs: controller.latencyMs,
+                    latencyLabelOverride: controller.latencyText,
+                    darkStyle: darkStyle,
+                    showBackground: false
+                )
 
                 if controller.isBarrierBuffering {
                     Text("缓冲 \(Int((controller.overallLoadProgress * 100).rounded()))%")

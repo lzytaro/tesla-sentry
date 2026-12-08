@@ -92,14 +92,14 @@ struct LiveView: View {
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        if let speed = controller.downloadSpeedText {
-                            let speedColor: Color = controller.downloadBytesPerSec < 1024 ? .secondary : .blue
-                            Text("↓ \(speed)")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(speedColor)
-                                .lineLimit(1)
-                        }
+                        NetworkStatsPillView(
+                            speedText: controller.downloadSpeedText ?? store.networkSpeedText,
+                            speedBytesPerSec: controller.downloadSpeedText != nil ? controller.downloadBytesPerSec : store.networkSpeedBytesPerSec,
+                            latencyMs: controller.latencyMs ?? store.networkLatencyMs,
+                            latencyLabelOverride: controller.latencyText,
+                            darkStyle: false,
+                            showBackground: true
+                        )
                     }
                     Spacer()
                     if controller.isMultiMode {
@@ -209,14 +209,31 @@ struct LiveView: View {
                 )
             }
             .onAppear {
+                guard store.selectedTab == .live || showFullscreen else { return }
                 applyJumpPreferences()
-                syncControllerFromSession(preservePosition: true, autoPlay: true)
+                syncControllerFromSession(preservePosition: false, autoPlay: true)
+            }
+            .onChange(of: store.selectedTab) { _, newTab in
+                if newTab == .live {
+                    applyJumpPreferences()
+                    syncControllerFromSession(preservePosition: false, autoPlay: true)
+                } else if !showFullscreen {
+                    // Release all 6 HTTP/1.1 connections immediately so Overview / EventDetailView never starve!
+                    controller.teardown()
+                }
             }
             .onChange(of: store.liveSession?.sessionId) { _, _ in
+                guard store.selectedTab == .live || showFullscreen else { return }
                 syncControllerFromSession(preservePosition: false, autoPlay: controller.isPlaying)
             }
-            .onChange(of: store.livePreferredCameraId) { _, _ in applyJumpPreferences() }
-            .onChange(of: store.livePreferMulti) { _, _ in applyJumpPreferences() }
+            .onChange(of: store.livePreferredCameraId) { _, _ in
+                guard store.selectedTab == .live || showFullscreen else { return }
+                applyJumpPreferences()
+            }
+            .onChange(of: store.livePreferMulti) { _, _ in
+                guard store.selectedTab == .live || showFullscreen else { return }
+                applyJumpPreferences()
+            }
             .onChange(of: controller.streamQuality) { _, newVal in
                 if store.multiStreamQuality != newVal {
                     store.multiStreamQuality = newVal
@@ -227,15 +244,17 @@ struct LiveView: View {
             }
             .onDisappear {
                 if !showFullscreen {
-                    controller.pause()
+                    controller.teardown()
                 }
             }
             .task {
-                // Periodically refresh live session so rolling preview picks up newly recorded 1-min clips.
+                // Periodically refresh live session ONLY while Live tab is visible.
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 35_000_000_000)
                     guard !Task.isCancelled else { break }
-                    await store.refreshAll()
+                    if store.selectedTab == .live || showFullscreen {
+                        await store.refreshAll()
+                    }
                 }
             }
         }

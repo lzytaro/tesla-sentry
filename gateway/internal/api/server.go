@@ -56,17 +56,28 @@ type Server struct {
 	telCache map[string]cachedTimeline
 	telOrder []string
 
-	prevMu    sync.Mutex
-	prevCache map[string][]byte
-	prevOrder []string
+	prevMu       sync.Mutex
+	prevCache    map[string][]byte
+	prevOrder    []string
+	prevInFlight map[string]chan struct{}
 
-	chunkMu    sync.Mutex
-	chunkCache map[string]cachedChunkedHeader
-	chunkOrder []string
+	chunkMu       sync.Mutex
+	chunkCache    map[string]cachedChunkedHeader
+	chunkOrder    []string
+	chunkInFlight map[string]chan struct{}
+
+	clipMu    sync.Mutex
+	clipCache map[string]cachedClipMeta
+	clipOrder []string
 }
 
 type cachedChunkedHeader struct {
 	hdr *storage.ChunkedMP4Header // nil means already optimal or unsupported
+}
+
+type cachedClipMeta struct {
+	clip     domain.Clip
+	cachedAt time.Time
 }
 
 type cachedTimeline struct {
@@ -752,7 +763,7 @@ func (s *Server) handleDownloadClip(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveClipFile(w http.ResponseWriter, r *http.Request, clipID string, download bool) {
-	clip, err := s.store.GetClip(r.Context(), clipID)
+	clip, err := s.getCachedClip(r.Context(), clipID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "视频片段不存在")
 		return
@@ -769,7 +780,10 @@ func (s *Server) serveClipFile(w http.ResponseWriter, r *http.Request, clipID st
 	fileName := filepath.Base(clip.SourcePath)
 	quality := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("quality")))
 	if !download && quality == "preview" && s.transcoder != nil && s.transcoder.Available() {
-		if cachedPath, err := s.transcoder.GetOrTranscode(r.Context(), clip.ID, clip.SourcePath, clip.Size, clip.ModTime, true); err == nil && cachedPath != "" {
+		// NEVER block live HTTP streaming requests waiting for cold-miss ffmpeg transcoding!
+		// Serve 15fps immediately on cache hit; on cache miss, enqueue background transcode
+		// and immediately fall through to the <50ms zero-reencode preview stream.
+		if cachedPath, ok := s.transcoder.CachedPath(clip.ID, clip.Size, clip.ModTime); ok && cachedPath != "" {
 			if cf, openErr := os.Open(cachedPath); openErr == nil {
 				defer cf.Close()
 				if info, statErr := cf.Stat(); statErr == nil && info.Size() > 0 {
@@ -783,9 +797,8 @@ func (s *Server) serveClipFile(w http.ResponseWriter, r *http.Request, clipID st
 					return
 				}
 			}
-		} else if r.Context().Err() != nil {
-			// Client disconnected while transcoding; background job still populates cache.
-			return
+		} else {
+			s.transcoder.EnqueuePretranscode(clip.ID, clip.SourcePath, clip.Size, clip.ModTime)
 		}
 	}
 	if !download && (quality == "preview" || quality == "lite") {
@@ -834,72 +847,136 @@ func (s *Server) serveClipFile(w http.ResponseWriter, r *http.Request, clipID st
 	http.ServeContent(w, r, fileName, clip.ModTime, stream)
 }
 
+func (s *Server) getCachedClip(ctx context.Context, clipID string) (domain.Clip, error) {
+	now := time.Now()
+	s.clipMu.Lock()
+	if s.clipCache != nil {
+		if entry, ok := s.clipCache[clipID]; ok && now.Sub(entry.cachedAt) < 45*time.Second {
+			s.clipMu.Unlock()
+			return entry.clip, nil
+		}
+	}
+	s.clipMu.Unlock()
+
+	clip, err := s.store.GetClip(ctx, clipID)
+	if err != nil {
+		return domain.Clip{}, err
+	}
+	if clip.Status == domain.ClipStatusReady {
+		s.clipMu.Lock()
+		if s.clipCache == nil {
+			s.clipCache = make(map[string]cachedClipMeta)
+		}
+		if _, exists := s.clipCache[clipID]; !exists {
+			s.clipOrder = append(s.clipOrder, clipID)
+			for len(s.clipOrder) > 96 {
+				evict := s.clipOrder[0]
+				s.clipOrder = s.clipOrder[1:]
+				delete(s.clipCache, evict)
+			}
+		}
+		s.clipCache[clipID] = cachedClipMeta{clip: clip, cachedAt: now}
+		s.clipMu.Unlock()
+	}
+	return clip, nil
+}
+
 func (s *Server) getOrBuildChunkedHeader(clip domain.Clip) *storage.ChunkedMP4Header {
 	cacheKey := fmt.Sprintf("%s:%d:%d", clip.ID, clip.Size, clip.ModTime.Unix())
-	s.chunkMu.Lock()
-	if s.chunkCache != nil {
-		if entry, ok := s.chunkCache[cacheKey]; ok {
+	for {
+		s.chunkMu.Lock()
+		if s.chunkCache != nil {
+			if entry, ok := s.chunkCache[cacheKey]; ok {
+				s.chunkMu.Unlock()
+				return entry.hdr
+			}
+		}
+		if s.chunkInFlight == nil {
+			s.chunkInFlight = make(map[string]chan struct{})
+		}
+		if waitCh, busy := s.chunkInFlight[cacheKey]; busy {
 			s.chunkMu.Unlock()
-			return entry.hdr
+			<-waitCh
+			continue
 		}
-	}
-	s.chunkMu.Unlock()
+		doneCh := make(chan struct{})
+		s.chunkInFlight[cacheKey] = doneCh
+		s.chunkMu.Unlock()
 
-	hdr, err := storage.BuildChunkedMP4Header(clip.SourcePath)
-	if err != nil {
-		hdr = nil
-	}
-
-	s.chunkMu.Lock()
-	if s.chunkCache == nil {
-		s.chunkCache = make(map[string]cachedChunkedHeader)
-	}
-	if _, exists := s.chunkCache[cacheKey]; !exists {
-		s.chunkOrder = append(s.chunkOrder, cacheKey)
-		// Keep up to 36 lightweight MP4 headers (~3-6 MiB RAM max) for instant HTTP Range streaming.
-		for len(s.chunkOrder) > 36 {
-			evict := s.chunkOrder[0]
-			s.chunkOrder = s.chunkOrder[1:]
-			delete(s.chunkCache, evict)
+		hdr, err := storage.BuildChunkedMP4Header(clip.SourcePath)
+		if err != nil {
+			hdr = nil
 		}
+
+		s.chunkMu.Lock()
+		if s.chunkCache == nil {
+			s.chunkCache = make(map[string]cachedChunkedHeader)
+		}
+		if _, exists := s.chunkCache[cacheKey]; !exists {
+			s.chunkOrder = append(s.chunkOrder, cacheKey)
+			// Keep up to 36 lightweight MP4 headers (~3-6 MiB RAM max) for instant HTTP Range streaming.
+			for len(s.chunkOrder) > 36 {
+				evict := s.chunkOrder[0]
+				s.chunkOrder = s.chunkOrder[1:]
+				delete(s.chunkCache, evict)
+			}
+		}
+		s.chunkCache[cacheKey] = cachedChunkedHeader{hdr: hdr}
+		delete(s.chunkInFlight, cacheKey)
+		close(doneCh)
+		s.chunkMu.Unlock()
+		return hdr
 	}
-	s.chunkCache[cacheKey] = cachedChunkedHeader{hdr: hdr}
-	s.chunkMu.Unlock()
-	return hdr
 }
 
 func (s *Server) getOrBuildPreview(clip domain.Clip, quality string, stride int) ([]byte, bool) {
 	cacheKey := clip.ID + ":" + quality
-	s.prevMu.Lock()
-	if s.prevCache != nil {
-		if data, ok := s.prevCache[cacheKey]; ok {
+	for {
+		s.prevMu.Lock()
+		if s.prevCache != nil {
+			if data, ok := s.prevCache[cacheKey]; ok {
+				s.prevMu.Unlock()
+				return data, true
+			}
+		}
+		if s.prevInFlight == nil {
+			s.prevInFlight = make(map[string]chan struct{})
+		}
+		if waitCh, busy := s.prevInFlight[cacheKey]; busy {
+			s.prevMu.Unlock()
+			<-waitCh
+			continue
+		}
+		doneCh := make(chan struct{})
+		s.prevInFlight[cacheKey] = doneCh
+		s.prevMu.Unlock()
+
+		data, err := storage.BuildPreviewMP4(clip.SourcePath, stride)
+
+		s.prevMu.Lock()
+		delete(s.prevInFlight, cacheKey)
+		if err == nil && len(data) > 0 {
+			if s.prevCache == nil {
+				s.prevCache = make(map[string][]byte)
+			}
+			if _, exists := s.prevCache[cacheKey]; !exists {
+				s.prevOrder = append(s.prevOrder, cacheKey)
+				// Keep up to 18 cached previews (~45-60 MiB RAM max) for instant multi-camera replay.
+				for len(s.prevOrder) > 18 {
+					evict := s.prevOrder[0]
+					s.prevOrder = s.prevOrder[1:]
+					delete(s.prevCache, evict)
+				}
+			}
+			s.prevCache[cacheKey] = data
+			close(doneCh)
 			s.prevMu.Unlock()
 			return data, true
 		}
-	}
-	s.prevMu.Unlock()
-
-	data, err := storage.BuildPreviewMP4(clip.SourcePath, stride)
-	if err != nil || len(data) == 0 {
+		close(doneCh)
+		s.prevMu.Unlock()
 		return nil, false
 	}
-
-	s.prevMu.Lock()
-	if s.prevCache == nil {
-		s.prevCache = make(map[string][]byte)
-	}
-	if _, exists := s.prevCache[cacheKey]; !exists {
-		s.prevOrder = append(s.prevOrder, cacheKey)
-		// Keep up to 18 cached previews (~45-60 MiB RAM max) for instant multi-camera replay.
-		for len(s.prevOrder) > 18 {
-			evict := s.prevOrder[0]
-			s.prevOrder = s.prevOrder[1:]
-			delete(s.prevCache, evict)
-		}
-	}
-	s.prevCache[cacheKey] = data
-	s.prevMu.Unlock()
-	return data, true
 }
 
 func (s *Server) handleClipTelemetry(w http.ResponseWriter, r *http.Request) {

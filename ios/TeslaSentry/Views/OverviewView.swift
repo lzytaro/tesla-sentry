@@ -32,6 +32,13 @@ struct OverviewView: View {
                                 Text(store.isOnline ? "网关在线" : "设备离线")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                if store.isOnline {
+                                    NetworkStatsPillView(
+                                        speedText: store.networkSpeedText,
+                                        speedBytesPerSec: store.networkSpeedBytesPerSec,
+                                        latencyMs: store.networkLatencyMs
+                                    )
+                                }
                             }
                         }
                         Spacer()

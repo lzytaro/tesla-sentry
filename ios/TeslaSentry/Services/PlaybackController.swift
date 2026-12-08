@@ -112,6 +112,8 @@ final class MultiCameraPlaybackController: ObservableObject {
     @Published var bufferedFraction: Double = 0
     @Published var downloadBytesPerSec: Double = 0
     @Published var downloadSpeedText: String? = nil
+    @Published var latencyMs: Int? = nil
+    @Published var latencyText: String? = nil
 
     var loopPlayback: Bool = false
     var onClipEnded: (() -> Void)?
@@ -129,6 +131,9 @@ final class MultiCameraPlaybackController: ObservableObject {
     private var lastAccessLogSampleAt: Date = .distantPast
     private var speedSampler = NetworkInterfaceSpeedSampler()
     private var smoothedSpeedBps: Double = 0
+    private var latencyClient: GatewayClient?
+    private var latencyProbeTask: Task<Void, Never>?
+    private var lastLatencyProbeAt: Date = .distantPast
     private var lastDriftSyncAt: Date = .distantPast
     private var lastBarrierReleaseAt: Date = .distantPast
     private var coordinatorTask: Task<Void, Never>?
@@ -147,20 +152,20 @@ final class MultiCameraPlaybackController: ObservableObject {
     }
 
     private var readyBufferLeadSec: Double {
-        if !isMultiMode { return 0.9 }
+        if !isMultiMode { return 0.5 }
         switch streamQuality {
-        case .smart: return 0.9
-        case .full: return 1.0
-        case .preview: return 0.6
+        case .smart: return 0.5
+        case .full: return 0.5
+        case .preview: return 0.4
         }
     }
 
     private var lowBufferLeadSec: Double {
-        if !isMultiMode { return 0.2 }
+        if !isMultiMode { return 0.15 }
         switch streamQuality {
-        case .smart: return 0.2
-        case .full: return 0.25
-        case .preview: return 0.15
+        case .smart: return 0.15
+        case .full: return 0.18
+        case .preview: return 0.12
         }
     }
 
@@ -169,7 +174,7 @@ final class MultiCameraPlaybackController: ObservableObject {
     }
 
     private var usesPrimaryPriorityStagger: Bool {
-        isMultiMode && (streamQuality == .smart || streamQuality == .full) && expectedActiveChannels.count > 1
+        false
     }
 
     private var masterCameraId: String?
@@ -242,6 +247,10 @@ final class MultiCameraPlaybackController: ObservableObject {
         self.loopPlayback = loop
         self.fallbackTelemetry = fallbackTelemetry
         self.eventMarkerAt = eventAt
+        if let client {
+            self.latencyClient = client
+            probeLatencyIfDue(now: Date(), force: latencyMs == nil)
+        }
         let qualityChanged: Bool
         if let streamQuality, self.streamQuality != streamQuality {
             self.streamQuality = streamQuality
@@ -250,7 +259,7 @@ final class MultiCameraPlaybackController: ObservableObject {
             qualityChanged = false
         }
 
-        let urlsChanged = qualityChanged || newChannels.map { "\($0.id)=\($0.streamURL?.absoluteString ?? "")|\($0.previewStreamURL?.absoluteString ?? "")" }
+        let urlsChanged = players.isEmpty || qualityChanged || newChannels.map { "\($0.id)=\($0.streamURL?.absoluteString ?? "")|\($0.previewStreamURL?.absoluteString ?? "")" }
             != self.channels.map { "\($0.id)=\($0.streamURL?.absoluteString ?? "")|\($0.previewStreamURL?.absoluteString ?? "")" }
         self.channels = newChannels
 
@@ -451,6 +460,11 @@ final class MultiCameraPlaybackController: ObservableObject {
         pendingSecondaryIds.removeAll()
         telemetryTask?.cancel()
         telemetryTask = nil
+        latencyProbeTask?.cancel()
+        latencyProbeTask = nil
+        lastLatencyProbeAt = .distantPast
+        latencyMs = nil
+        latencyText = nil
         for t in retryTasks.values { t.cancel() }
         retryTasks.removeAll()
         statusObservers.removeAll()
@@ -696,15 +710,15 @@ final class MultiCameraPlaybackController: ObservableObject {
         let item = AVPlayerItem(asset: asset)
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         if !isMultiMode {
-            item.preferredForwardBufferDuration = 5.0
+            item.preferredForwardBufferDuration = 4.0
         } else {
             switch streamQuality {
             case .smart:
-                item.preferredForwardBufferDuration = isPrimaryCamera(cameraId) ? 3.0 : 1.5
+                item.preferredForwardBufferDuration = isPrimaryCamera(cameraId) ? 2.0 : 1.0
             case .full:
-                item.preferredForwardBufferDuration = 2.0
+                item.preferredForwardBufferDuration = 1.5
             case .preview:
-                item.preferredForwardBufferDuration = 2.5
+                item.preferredForwardBufferDuration = 2.0
             }
         }
 
@@ -828,6 +842,7 @@ final class MultiCameraPlaybackController: ObservableObject {
     private func coordinatorTick() {
         let now = Date()
         sampleTransferSpeed(now: now)
+        probeLatencyIfDue(now: now, force: false)
         guard !isScrubbing else { return }
 
         if isPlaying && !isBarrierBuffering, let mid = pickMasterCameraId(), let master = players[mid], master.currentItem?.status == .readyToPlay {
@@ -891,6 +906,22 @@ final class MultiCameraPlaybackController: ObservableObject {
         let rounded = smoothedSpeedBps < 512 ? 0 : smoothedSpeedBps
         setPublishedIfChanged(\.downloadBytesPerSec, rounded)
         setPublishedIfChanged(\.downloadSpeedText, Self.formatSpeed(rounded))
+    }
+
+    private func probeLatencyIfDue(now: Date, force: Bool) {
+        guard let client = latencyClient else { return }
+        if !force && now.timeIntervalSince(lastLatencyProbeAt) < 3.0 {
+            return
+        }
+        guard latencyProbeTask == nil else { return }
+        lastLatencyProbeAt = now
+        latencyProbeTask = Task { @MainActor [weak self] in
+            let ms = await client.measureLatencyMs(timeoutSec: 3.5)
+            guard let self, !Task.isCancelled else { return }
+            self.latencyProbeTask = nil
+            self.setPublishedIfChanged(\.latencyMs, ms)
+            self.setPublishedIfChanged(\.latencyText, ms.map { "\($0) ms" } ?? "超时")
+        }
     }
 
     private func evaluateBarrierAndSync() {
@@ -1304,6 +1335,9 @@ final class MultiCameraPlaybackController: ObservableObject {
         loadedTelemetryClipId = clipId
         telemetryTask?.cancel()
         telemetryTask = Task {
+            // Yield 450ms so initial multi-camera moov HTTP Range requests finish uncontested first.
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
             do {
                 let resp = try await client.fetchClipTelemetry(clipId: clipId)
                 guard !Task.isCancelled else { return }

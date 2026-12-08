@@ -432,14 +432,15 @@ struct SyncBufferingBannerView: View {
                 HStack(spacing: 8) {
                     ProgressView(value: controller.overallLoadProgress, total: 1.0)
                         .tint(.blue)
-                        .frame(maxWidth: 180)
-                    if let speed = controller.downloadSpeedText {
-                        Text("↓ \(speed)")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(controller.downloadBytesPerSec < 1024 ? .orange : .green)
-                            .lineLimit(1)
-                    }
+                        .frame(maxWidth: 150)
+                    NetworkStatsPillView(
+                        speedText: controller.downloadSpeedText ?? "0 KB/s",
+                        speedBytesPerSec: controller.downloadBytesPerSec,
+                        latencyMs: controller.latencyMs,
+                        latencyLabelOverride: controller.latencyText,
+                        darkStyle: true,
+                        showBackground: false
+                    )
                 }
             }
             .padding(.horizontal, 14)
@@ -450,6 +451,68 @@ struct SyncBufferingBannerView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(Color.white.opacity(0.16), lineWidth: 1)
             )
+        }
+    }
+}
+
+/// Compact real-time network speed and gateway RTT latency readout (no middle-dot separator).
+struct NetworkStatsPillView: View {
+    let speedText: String
+    let speedBytesPerSec: Double
+    let latencyMs: Int?
+    var latencyLabelOverride: String? = nil
+    var darkStyle: Bool = false
+    var showBackground: Bool = true
+
+    private var speedColor: Color {
+        if speedBytesPerSec < 1024 {
+            return darkStyle ? Color.white.opacity(0.72) : Color.secondary
+        }
+        return darkStyle ? Color.green : Color.blue
+    }
+
+    private var resolvedLatencyText: String {
+        if let ms = latencyMs {
+            return "\(ms)ms"
+        }
+        if let ov = latencyLabelOverride, !ov.isEmpty {
+            return ov
+        }
+        return "--ms"
+    }
+
+    private var latencyColor: Color {
+        guard let ms = latencyMs else {
+            if latencyLabelOverride == "超时" {
+                return .red
+            }
+            return darkStyle ? Color.white.opacity(0.62) : Color.secondary
+        }
+        if ms < 80 { return .green }
+        if ms < 200 { return .orange }
+        return .red
+    }
+
+    var body: some View {
+        let content = HStack(spacing: 6) {
+            Text("↓\(speedText)")
+                .foregroundStyle(speedColor)
+            Text(resolvedLatencyText)
+                .foregroundStyle(latencyColor)
+        }
+        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+        .monospacedDigit()
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+
+        if showBackground {
+            content
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(darkStyle ? Color.black.opacity(0.55) : Color(.tertiarySystemFill))
+                .clipShape(Capsule())
+        } else {
+            content
         }
     }
 }

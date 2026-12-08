@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	qrcode "github.com/skip2/go-qrcode"
@@ -39,13 +40,21 @@ type PairingService interface {
 // GatewayMetaProvider supplies current gateway identity and Tailscale address when encoding QR/credentials.
 type GatewayMetaProvider func(ctx context.Context) (deviceID, vehicleName, tailnetHost, tailnetIP string, remotePort int)
 
+type cachedPairedToken struct {
+	device      domain.PairedDevice
+	validatedAt time.Time
+	touchedAt   time.Time
+}
+
 // Service implements PairingService backed by SQLite (storing only SHA-256 hashes of codes and tokens).
 type Service struct {
-	db       *sql.DB
-	ttl      time.Duration
-	metaFn   GatewayMetaProvider
-	nowFn    func() time.Time
-	logEvent func(ctx context.Context, level, category, msg string)
+	db         *sql.DB
+	ttl        time.Duration
+	metaFn     GatewayMetaProvider
+	nowFn      func() time.Time
+	logEvent   func(ctx context.Context, level, category, msg string)
+	cacheMu    sync.Mutex
+	tokenCache map[string]cachedPairedToken
 }
 
 // NewService constructs a pairing service.
@@ -54,11 +63,12 @@ func NewService(db *sql.DB, ttl time.Duration, metaFn GatewayMetaProvider, logFn
 		ttl = 10 * time.Minute
 	}
 	return &Service{
-		db:       db,
-		ttl:      ttl,
-		metaFn:   metaFn,
-		nowFn:    func() time.Time { return time.Now().UTC() },
-		logEvent: logFn,
+		db:         db,
+		ttl:        ttl,
+		metaFn:     metaFn,
+		nowFn:      func() time.Time { return time.Now().UTC() },
+		logEvent:   logFn,
+		tokenCache: make(map[string]cachedPairedToken),
 	}
 }
 
@@ -232,12 +242,42 @@ func (s *Service) Claim(ctx context.Context, code string, deviceName string, pub
 	}, nil
 }
 
-// ValidateToken verifies a bearer token and updates last_used_at.
+// ValidateToken verifies a bearer token and updates last_used_at (throttled to avoid
+// serializing concurrent multi-camera HTTP Range requests behind SQLite write locks).
 func (s *Service) ValidateToken(ctx context.Context, token string, remoteIP string) (domain.PairedDevice, error) {
 	if strings.TrimSpace(token) == "" {
 		return domain.PairedDevice{}, ErrUnauthorized
 	}
 	tokenHash := hashSecret(strings.TrimSpace(token))
+	now := s.nowFn()
+
+	s.cacheMu.Lock()
+	if entry, ok := s.tokenCache[tokenHash]; ok && now.Sub(entry.validatedAt) < 5*time.Minute {
+		dev := entry.device
+		needTouch := now.Sub(entry.touchedAt) >= 60*time.Second || (remoteIP != "" && remoteIP != dev.RemoteIP)
+		if needTouch {
+			entry.touchedAt = now
+			if remoteIP != "" {
+				dev.RemoteIP = remoteIP
+				entry.device = dev
+			}
+			s.tokenCache[tokenHash] = entry
+		}
+		s.cacheMu.Unlock()
+		if needTouch {
+			go func(cid, ip string, ts time.Time) {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				_, _ = s.db.ExecContext(bgCtx,
+					`UPDATE paired_devices SET last_used_at = ?, remote_ip = CASE WHEN ? != '' THEN ? ELSE remote_ip END WHERE client_id = ?;`,
+					ts.Format(time.RFC3339), ip, ip, cid,
+				)
+			}(dev.ClientID, remoteIP, now)
+		}
+		return dev, nil
+	}
+	s.cacheMu.Unlock()
+
 	var dev domain.PairedDevice
 	var pairedStr, lastStr string
 	var revokedInt int
@@ -261,12 +301,26 @@ func (s *Service) ValidateToken(ctx context.Context, token string, remoteIP stri
 			dev.LastUsedAt = &t
 		}
 	}
+	if remoteIP != "" {
+		dev.RemoteIP = remoteIP
+	}
+	dev.LastUsedAt = &now
 
-	now := s.nowFn()
 	_, _ = s.db.ExecContext(ctx,
 		`UPDATE paired_devices SET last_used_at = ?, remote_ip = CASE WHEN ? != '' THEN ? ELSE remote_ip END WHERE client_id = ?;`,
 		now.Format(time.RFC3339), remoteIP, remoteIP, dev.ClientID,
 	)
+
+	s.cacheMu.Lock()
+	if s.tokenCache == nil {
+		s.tokenCache = make(map[string]cachedPairedToken)
+	}
+	s.tokenCache[tokenHash] = cachedPairedToken{
+		device:      dev,
+		validatedAt: now,
+		touchedAt:   now,
+	}
+	s.cacheMu.Unlock()
 	return dev, nil
 }
 
@@ -311,6 +365,13 @@ func (s *Service) Revoke(ctx context.Context, clientID string) error {
 	if n == 0 {
 		return sql.ErrNoRows
 	}
+	s.cacheMu.Lock()
+	for k, v := range s.tokenCache {
+		if v.device.ClientID == clientID {
+			delete(s.tokenCache, k)
+		}
+	}
+	s.cacheMu.Unlock()
 	if s.logEvent != nil {
 		s.logEvent(ctx, "warn", "pairing", fmt.Sprintf("已撤销设备访问权限：%s", clientID))
 	}
