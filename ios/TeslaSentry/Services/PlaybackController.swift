@@ -759,13 +759,19 @@ final class MultiCameraPlaybackController: ObservableObject {
                         self.duration = d
                         self.recomputeEventMarkerOffset()
                     }
-                    if let targetSec = self.pendingSeekSec.removeValue(forKey: cameraId), targetSec > 0.25 {
+                    if let targetSec = self.pendingSeekSec[cameraId], targetSec > 0.25 {
                         let clamped = (d.isFinite && d > 0) ? min(max(0, targetSec), max(0, d - 0.3)) : targetSec
+                        self.pendingSeekSec[cameraId] = clamped
                         let cm = CMTime(seconds: clamped, preferredTimescale: 600)
-                        let tol = CMTime(seconds: 0.25, preferredTimescale: 600)
-                        player.seek(to: cm, toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+                        // Snap fast to nearest GOP keyframe chunk (1.0s before / 0.5s after) so initial seek
+                        // does not stall decoding 30 preceding H.265 P-frames before rendering!
+                        let tolBefore = CMTime(seconds: 1.0, preferredTimescale: 600)
+                        let tolAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+                        player.seek(to: cm, toleranceBefore: tolBefore, toleranceAfter: tolAfter) { [weak self] _ in
                             Task { @MainActor [weak self] in
                                 guard let self, let curP = self.players[cameraId], curP === player else { return }
+                                self.pendingSeekSec.removeValue(forKey: cameraId)
+                                self.lastProgressAt[cameraId] = Date()
                                 if self.isPlaying && !self.isScrubbing {
                                     self.startPlayerDownloading(curP)
                                 }
@@ -775,7 +781,13 @@ final class MultiCameraPlaybackController: ObservableObject {
                                 self.evaluateBarrierAndSync()
                             }
                         }
+                        // Start streaming forward immediately from the queued seek target rather than
+                        // sitting at rate=0 (which only fetches a single paused scrub frame on HTTP MP4).
+                        if self.isPlaying && !self.isScrubbing {
+                            self.startPlayerDownloading(player)
+                        }
                     } else {
+                        self.pendingSeekSec.removeValue(forKey: cameraId)
                         if self.isPlaying && !self.isScrubbing {
                             self.startPlayerDownloading(player)
                         }
@@ -1019,14 +1031,29 @@ final class MultiCameraPlaybackController: ObservableObject {
 
             // item.status == .readyToPlay: safe to inspect duration & loadedTimeRanges on MainActor.
             let playerSec = CMTimeGetSeconds(p.currentTime())
-            let evalTime = (playerSec.isFinite && playerSec >= 0 && pendingSeekSec[id] == nil) ? playerSec : currentTime
+            var seekPendingTarget = pendingSeekSec[id]
+            if let st = seekPendingTarget, playerSec.isFinite, abs(playerSec - st) <= 1.6 {
+                let (leadNearTarget, _) = bufferMetrics(for: item, at: st)
+                if leadNearTarget >= 0.2 || p.timeControlStatus == .playing {
+                    pendingSeekSec.removeValue(forKey: id)
+                    seekPendingTarget = nil
+                }
+            }
+            let evalTime: Double
+            if let seekPendingTarget {
+                evalTime = seekPendingTarget
+            } else if playerSec.isFinite && playerSec >= 0 {
+                evalTime = playerSec
+            } else {
+                evalTime = currentTime
+            }
             let (leadAtPlayer, maxEndA) = bufferMetrics(for: item, at: evalTime)
             let (leadAtMaster, maxEndB) = bufferMetrics(for: item, at: currentTime)
-            let leadSec = max(leadAtPlayer, leadAtMaster)
+            let leadSec = seekPendingTarget != nil ? leadAtPlayer : max(leadAtPlayer, leadAtMaster)
             let maxEndSec = max(maxEndA, maxEndB)
             let prevLead = lastLeadByChannel[id] ?? 0
-            let activelyDownloading = (p.timeControlStatus == .waitingToPlayAtSpecifiedRate && downloadBytesPerSec >= 16_384)
-            if leadSec > prevLead + 0.05 || p.timeControlStatus == .playing || activelyDownloading {
+            let activelyDownloading = (downloadBytesPerSec >= 16_384 && p.timeControlStatus != .paused)
+            if seekPendingTarget != nil || leadSec > prevLead + 0.05 || p.timeControlStatus == .playing || activelyDownloading {
                 lastProgressAt[id] = now
             }
             lastLeadByChannel[id] = leadSec
@@ -1039,7 +1066,7 @@ final class MultiCameraPlaybackController: ObservableObject {
                 minTimelineBuf = min(minTimelineBuf, chBufFrac)
             }
 
-            let chReadyLead = (nonBlockingAux && !isPrimary) ? 0.5 : readyLead
+            let chReadyLead = (nonBlockingAux && !isPrimary) ? 0.4 : readyLead
             let chLowLead = (nonBlockingAux && !isPrimary) ? 0.12 : lowLead
             let chCurrentlyPlaying: Bool
             if case .playing = channelStates[id] {
@@ -1048,11 +1075,11 @@ final class MultiCameraPlaybackController: ObservableObject {
                 chCurrentlyPlaying = false
             }
 
-            let isRendering = (p.timeControlStatus == .playing)
-            let hasEnoughToRelease = nearEnd || isRendering || item.isPlaybackLikelyToKeepUp || leadSec >= chReadyLead
-            let hasEnoughToContinue = nearEnd || isRendering || (
-                (inReleaseGrace || p.timeControlStatus != .waitingToPlayAtSpecifiedRate) &&
-                (leadSec >= chLowLead || item.isPlaybackLikelyToKeepUp)
+            let isRendering = (seekPendingTarget == nil && p.timeControlStatus == .playing)
+            let hasEnoughToRelease = seekPendingTarget == nil && (nearEnd || isRendering || item.isPlaybackLikelyToKeepUp || leadSec >= chReadyLead)
+            let hasEnoughToContinue = seekPendingTarget == nil && (
+                nearEnd || isRendering || leadSec >= chLowLead || item.isPlaybackLikelyToKeepUp ||
+                (inReleaseGrace && p.timeControlStatus == .waitingToPlayAtSpecifiedRate)
             )
             let useReleaseCheck = nonBlockingAux ? (!chCurrentlyPlaying || isBarrierBuffering) : isBarrierBuffering
             let chReady = useReleaseCheck ? hasEnoughToRelease : hasEnoughToContinue
@@ -1084,7 +1111,15 @@ final class MultiCameraPlaybackController: ObservableObject {
                     if isPrimary { primaryHealthy = false }
                     continue
                 }
-                let pct = max(15, min(99, Int((15.0 + 84.0 * min(1.0, leadSec / max(0.1, chReadyLead))).rounded())))
+                let rawRatio: Double
+                if leadSec > 0.01 {
+                    rawRatio = min(1.0, leadSec / max(0.1, chReadyLead))
+                } else if maxEndSec > 0.05 && evalTime > 0.5 {
+                    rawRatio = 0.75 * min(1.0, maxEndSec / evalTime)
+                } else {
+                    rawRatio = 0
+                }
+                let pct = max(15, min(99, Int((15.0 + 84.0 * rawRatio).rounded())))
                 nextStates[id] = .buffering(pct)
                 progressSum += Double(pct) / 100.0
                 if isPrimary { primaryProgress = Double(pct) / 100.0 }
@@ -1131,7 +1166,12 @@ final class MultiCameraPlaybackController: ObservableObject {
             // halts progressive MP4 mdat prefetching and deadlocks loadedTimeRanges at 0s (15%).
             // Only hold already-ready sibling players paused at the lockstep barrier.
             for id in healthyActiveCameraIds {
-                guard let p = players[id], pendingSeekSec[id] == nil else { continue }
+                guard let p = players[id] else { continue }
+                // Before .readyToPlay, wait to call play() if an initial seek is pending so we don't fetch from 0s;
+                // once .readyToPlay has queued seek(to:), keep player actively downloading!
+                if pendingSeekSec[id] != nil && p.currentItem?.status != .readyToPlay {
+                    continue
+                }
                 let ready = chReadyMap[id] ?? false
                 if isMultiMode && !nonBlockingAux && ready {
                     if p.rate != 0 { p.pause() }
@@ -1163,7 +1203,14 @@ final class MultiCameraPlaybackController: ObservableObject {
         setPublishedIfChanged(\.bufferingLabel, nil)
 
         if nonBlockingAux {
-            // Smart hybrid mode: primary plays smoothly; ready auxiliary cameras sync and run without blocking primary.
+            // Smart hybrid mode: primary IS the master clock — adopt its keyframe-snapped position on release
+            // instead of seeking it backward/forward by <1 GOP (which would cancel playImmediately!).
+            if wasBuffering, let pid = primaryId, let pp = players[pid], pp.currentItem?.status == .readyToPlay {
+                let pSec = CMTimeGetSeconds(pp.currentTime())
+                if pSec.isFinite && pSec >= 0 {
+                    currentTime = pSec
+                }
+            }
             var playingStates = channelStates
             let syncTarget = CMTime(seconds: currentTime, preferredTimescale: 600)
             for id in healthyActiveCameraIds {
@@ -1176,23 +1223,22 @@ final class MultiCameraPlaybackController: ObservableObject {
                     continue
                 }
                 let secs = CMTimeGetSeconds(p.currentTime())
-                let driftLimit = isPrimary ? 0.35 : 0.75
-                let shouldAlign = (wasBuffering && isPrimary) || (!isPrimary && (!secs.isFinite || abs(secs - currentTime) > driftLimit))
-                if shouldAlign && (!secs.isFinite || abs(secs - currentTime) > (isPrimary ? 0.25 : driftLimit)) {
+                if !isPrimary && (!secs.isFinite || abs(secs - currentTime) > 1.2) {
+                    let rate = playbackRate
                     p.seek(
                         to: syncTarget,
-                        toleranceBefore: CMTime(seconds: 0.2, preferredTimescale: 600),
-                        toleranceAfter: CMTime(seconds: 0.2, preferredTimescale: 600)
-                    )
-                }
-                if abs(p.rate - playbackRate) > 0.01 || p.timeControlStatus == .paused {
-                    if wasBuffering || !isPrimary {
-                        p.playImmediately(atRate: playbackRate)
-                    } else if playbackRate == 1.0 {
-                        p.play()
-                    } else {
-                        p.rate = playbackRate
+                        toleranceBefore: CMTime(seconds: 0.6, preferredTimescale: 600),
+                        toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)
+                    ) { [weak self, weak p] _ in
+                        Task { @MainActor in
+                            guard let self, let p, self.isPlaying, !self.isBarrierBuffering else { return }
+                            p.playImmediately(atRate: rate)
+                        }
                     }
+                } else if abs(p.rate - playbackRate) > 0.01 || p.timeControlStatus != .playing {
+                    // Force immediate decode/render once our 0.5s GOP lead is satisfied instead of
+                    // staying trapped in AVPlayer's conservative 45MB whole-file stall heuristic!
+                    p.playImmediately(atRate: playbackRate)
                 }
                 playingStates[id] = .playing
             }
@@ -1202,19 +1248,33 @@ final class MultiCameraPlaybackController: ObservableObject {
             return
         }
 
+        var soughtIds: Set<String> = []
         if isMultiMode && (wasBuffering || needsDriftCorrection()) {
+            if wasBuffering, let mid = pickMasterCameraId(), let mp = players[mid], mp.currentItem?.status == .readyToPlay {
+                let mSec = CMTimeGetSeconds(mp.currentTime())
+                if mSec.isFinite && mSec >= 0 && abs(mSec - currentTime) <= 1.6 {
+                    currentTime = mSec
+                }
+            }
             lastDriftSyncAt = now
             let syncTarget = CMTime(seconds: currentTime, preferredTimescale: 600)
-            let driftThreshold = wasBuffering ? 0.25 : 0.45
+            let driftThreshold = 1.2
+            let rate = playbackRate
             for id in healthyActiveCameraIds {
                 guard let p = players[id], p.currentItem?.status == .readyToPlay else { continue }
                 let secs = CMTimeGetSeconds(p.currentTime())
                 if !secs.isFinite || abs(secs - currentTime) > driftThreshold {
+                    soughtIds.insert(id)
                     p.seek(
                         to: syncTarget,
-                        toleranceBefore: CMTime(seconds: 0.15, preferredTimescale: 600),
-                        toleranceAfter: CMTime(seconds: 0.15, preferredTimescale: 600)
-                    )
+                        toleranceBefore: CMTime(seconds: 0.6, preferredTimescale: 600),
+                        toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)
+                    ) { [weak self, weak p] _ in
+                        Task { @MainActor in
+                            guard let self, let p, self.isPlaying, !self.isBarrierBuffering else { return }
+                            p.playImmediately(atRate: rate)
+                        }
+                    }
                 }
             }
         }
@@ -1222,14 +1282,8 @@ final class MultiCameraPlaybackController: ObservableObject {
         var playingStates = channelStates
         for id in healthyActiveCameraIds {
             guard let p = players[id] else { continue }
-            if abs(p.rate - playbackRate) > 0.01 || p.timeControlStatus == .paused {
-                if wasBuffering {
-                    p.playImmediately(atRate: playbackRate)
-                } else if playbackRate == 1.0 {
-                    p.play()
-                } else {
-                    p.rate = playbackRate
-                }
+            if !soughtIds.contains(id) && (abs(p.rate - playbackRate) > 0.01 || p.timeControlStatus != .playing) {
+                p.playImmediately(atRate: playbackRate)
             }
             playingStates[id] = .playing
         }
@@ -1261,21 +1315,32 @@ final class MultiCameraPlaybackController: ObservableObject {
         return (maxT - minT) > 0.85
     }
 
-    private func bufferMetrics(for item: AVPlayerItem, at timeSec: Double) -> (leadSec: Double, maxEndSec: Double) {
+    nonisolated static func computeBufferMetrics(
+        ranges: [(start: Double, duration: Double)],
+        at timeSec: Double
+    ) -> (leadSec: Double, maxEndSec: Double) {
         var bestLead: Double = 0
         var maxEnd: Double = 0
-        for value in item.loadedTimeRanges {
-            let range = value.timeRangeValue
-            let start = CMTimeGetSeconds(range.start)
-            let dur = CMTimeGetSeconds(range.duration)
-            guard start.isFinite, dur.isFinite, dur > 0 else { continue }
-            let end = start + dur
+        for r in ranges {
+            guard r.start.isFinite, r.duration.isFinite, r.duration > 0 else { continue }
+            let end = r.start + r.duration
             maxEnd = max(maxEnd, end)
-            if timeSec >= start - 0.4 && timeSec <= end + 0.1 {
-                bestLead = max(bestLead, end - timeSec)
+            // Allow up to 1.6s leading keyframe snap / initial PTS offset so a 0.5-1.0s Tesla GOP
+            // starting at the next sync keyframe is never falsely rejected as 0s (16%)!
+            if timeSec >= r.start - 1.6 && timeSec <= end + 0.25 {
+                let anchor = max(timeSec, r.start)
+                bestLead = max(bestLead, end - anchor)
             }
         }
         return (bestLead, maxEnd)
+    }
+
+    private func bufferMetrics(for item: AVPlayerItem, at timeSec: Double) -> (leadSec: Double, maxEndSec: Double) {
+        let pairs: [(start: Double, duration: Double)] = item.loadedTimeRanges.map { value in
+            let range = value.timeRangeValue
+            return (CMTimeGetSeconds(range.start), CMTimeGetSeconds(range.duration))
+        }
+        return Self.computeBufferMetrics(ranges: pairs, at: timeSec)
     }
 
     private func seekActivePlayers(to seconds: Double, exact: Bool) {

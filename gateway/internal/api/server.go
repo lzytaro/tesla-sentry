@@ -498,6 +498,15 @@ func (s *Server) handleTFMount(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
+	// Prevent simultaneous Linux local mount + Tesla USB Mass Storage Gadget rw mount,
+	// which causes block cache conflict and Tesla filesystem mount errors.
+	if s.cfg.StorageMode == "usb_gadget" && s.gadget != nil {
+		if gst := s.gadget.Status(ctx); gst.Active {
+			writeError(w, http.StatusConflict, "gadget_active", "当前处于车机 USB 模拟 U 盘模式且已挂载到车机，不能同时在网关本地常驻挂载（请使用“立即同步车机录像”或先暂停车机模拟）")
+			return
+		}
+	}
+
 	res, err := s.tf.MountReadOnly(ctx, req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "tf_mount_failed", err.Error())
@@ -522,7 +531,8 @@ func (s *Server) handleTFFormat(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
 	defer cancel()
 
-	// Cleanly detach USB Gadget before formatting so Tesla releases its SCSI lock.
+	// Cleanly detach USB Gadget before formatting so Tesla releases its SCSI lock,
+	// and skip mounting onto StorageRoot (which is the local eMMC snapshot cache dir in usb_gadget mode).
 	reattachGadget := false
 	if s.gadget != nil && s.cfg.StorageMode == "usb_gadget" {
 		gst := s.gadget.Status(ctx)
@@ -531,6 +541,9 @@ func (s *Server) handleTFFormat(w http.ResponseWriter, r *http.Request) {
 			reattachGadget = true
 		} else if gst.Supported {
 			reattachGadget = true
+		}
+		if reattachGadget {
+			req.SkipFinalMount = true
 		}
 	}
 
@@ -543,9 +556,11 @@ func (s *Server) handleTFFormat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if reattachGadget && s.gadget != nil {
+		s.gadget.ClearSnapshotCache()
 		if _, err := s.gadget.Attach(ctx, res.Device); err == nil {
-			res.Steps = append(res.Steps, "已自动通过 USB 模拟 U 盘重新暴露给特斯拉车机")
-			_, _ = s.gadget.SyncSnapshotOnce(ctx)
+			res.Steps = append(res.Steps, "已刷新块设备缓存并通过 USB 模拟 U 盘重新暴露给特斯拉车机（请等待车机 3~5 秒完成识别）")
+		} else {
+			res.Steps = append(res.Steps, "格式化已完成，但重新绑定车机 USB 失败："+err.Error())
 		}
 	}
 	if s.store != nil {
@@ -579,10 +594,8 @@ func (s *Server) handleGadgetAttach(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "gadget_attach_failed", err.Error())
 		return
 	}
-	_, _ = s.gadget.SyncSnapshotOnce(ctx)
-	if s.store != nil {
-		_ = s.store.IncrementalScan(ctx)
-	}
+	// Do NOT run SyncSnapshotOnce (Linux mount -o ro) immediately on the exact millisecond UDC binds:
+	// let Tesla's USB host finish enumerating and mounting the filesystem without block contention.
 	writeJSON(w, http.StatusOK, st)
 }
 

@@ -281,3 +281,46 @@ func TestGadgetAutoHealsStuckDefaultUDCState(t *testing.T) {
 		t.Fatalf("expected UDC rebound to 25100000.dwc3, got %q", got)
 	}
 }
+
+func TestGadgetAttachClearsFactoryReadOnlyCDROMAndCache(t *testing.T) {
+	gm, gDir, _, storageRoot := setupFakeGadgetEnv(t)
+	lunDir := filepath.Join(gDir, "functions", "mass_storage.0", "lun.0")
+	cfgDir := filepath.Join(gDir, "configs", "c.1")
+
+	// Simulate ZTE F50 factory boot state: mass_storage.0 already linked with virtual CD-ROM ro=1, cdrom=1
+	// or already pointing to /dev/mmcblk1 with stale ro=1 after reformat.
+	_ = os.Symlink(filepath.Join(gDir, "functions", "mass_storage.0"), filepath.Join(cfgDir, "f4"))
+	_ = os.WriteFile(filepath.Join(lunDir, "cdrom"), []byte("1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(lunDir, "ro"), []byte("1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(lunDir, "file"), []byte("/dev/mmcblk1\n"), 0o644)
+
+	st, err := gm.Attach(context.Background(), "/dev/mmcblk1")
+	if err != nil {
+		t.Fatalf("Attach failed: %v", err)
+	}
+	if !st.Active || st.BackingDevice != "/dev/mmcblk1" {
+		t.Fatalf("expected Active=true backing /dev/mmcblk1, got %+v", st)
+	}
+	if got := readTrimmed(filepath.Join(lunDir, "cdrom")); got != "0" {
+		t.Fatalf("expected cdrom=0, got %q", got)
+	}
+	if got := readTrimmed(filepath.Join(lunDir, "ro")); got != "0" {
+		t.Fatalf("expected ro=0, got %q", got)
+	}
+	if got := readTrimmed(filepath.Join(lunDir, "nofua")); got != "0" {
+		t.Fatalf("expected nofua=0, got %q", got)
+	}
+
+	// Verify ClearSnapshotCache removes stale cached clips after formatting.
+	staleClip := filepath.Join(storageRoot, "TeslaCam", "RecentClips", "old.mp4")
+	if err := os.MkdirAll(filepath.Dir(staleClip), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleClip, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gm.ClearSnapshotCache()
+	if _, err := os.Stat(staleClip); err == nil {
+		t.Fatalf("expected stale cached clip to be removed by ClearSnapshotCache")
+	}
+}

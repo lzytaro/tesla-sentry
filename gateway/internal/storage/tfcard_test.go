@@ -1,7 +1,10 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,11 +169,172 @@ func TestTFFormatValidationAndSafePipeline(t *testing.T) {
 	for _, mustContain := range []string{
 		"umount /mnt/sd-old",
 		"/sbin/sfdisk --wipe always /dev/mmcblk1",
-		"/sbin/mkfs.vfat -F 32 -n TESLADRIVE",
+		"/sbin/mkfs.vfat -F 32 -s 64 -S 512 -n TESLADRIVE",
 		"mount -o ro ",
 	} {
 		if !strings.Contains(joined, mustContain) {
 			t.Fatalf("expected command pipeline to contain %q, got:\n%s", mustContain, joined)
 		}
+	}
+}
+
+func TestWriteCleanSinglePartitionMBRWipesGPTAndEncodesStandardPartitions(t *testing.T) {
+	const imgSize = 8 * 1024 * 1024 // 8 MiB = 16384 sectors
+	tmp := t.TempDir()
+
+	for _, tc := range []struct {
+		fsType   string
+		wantType byte
+	}{
+		{"vfat", 0x0c},
+		{"exfat", 0x07},
+	} {
+		t.Run(tc.fsType, func(t *testing.T) {
+			imgPath := filepath.Join(tmp, "card-"+tc.fsType+".img")
+			raw := bytes.Repeat([]byte{0xEE}, imgSize)
+			// Plant stale Primary GPT at LBA 1, stale superblock at LBA 2048 (1 MiB), and Backup GPT at last LBA!
+			copy(raw[512:520], []byte("EFI PART"))
+			copy(raw[1024*1024:1024*1024+8], []byte("EXFAT   "))
+			copy(raw[imgSize-512:imgSize-504], []byte("EFI PART"))
+			if err := os.WriteFile(imgPath, raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := writeCleanSinglePartitionMBR(imgPath, imgSize, tc.fsType); err != nil {
+				t.Fatalf("writeCleanSinglePartitionMBR failed: %v", err)
+			}
+
+			after, err := os.ReadFile(imgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// 1. Primary GPT (LBA 1..33), old partition 1 superblock (LBA 2048), and Backup GPT (last LBA) MUST be zeroed!
+			for i := 512; i < 1024*1024; i++ {
+				if after[i] != 0 {
+					t.Fatalf("stale byte at offset %d (LBA %d) not wiped: 0x%02x", i, i/512, after[i])
+				}
+			}
+			for i := 1024 * 1024; i < 2*1024*1024; i++ {
+				if after[i] != 0 {
+					t.Fatalf("stale partition superblock byte at offset %d not wiped: 0x%02x", i, after[i])
+				}
+			}
+			for i := imgSize - 1024*1024; i < imgSize; i++ {
+				if after[i] != 0 {
+					t.Fatalf("stale backup GPT byte at offset %d not wiped: 0x%02x", i, after[i])
+				}
+			}
+
+			// 2. Verify MBR signature, non-zero disk signature, and Partition #1 geometry.
+			if after[510] != 0x55 || after[511] != 0xaa {
+				t.Fatalf("missing 0x55AA MBR signature: %02x %02x", after[510], after[511])
+			}
+			if sig := binary.LittleEndian.Uint32(after[440:444]); sig == 0 {
+				t.Fatalf("expected non-zero 32-bit disk signature at 0x1B8")
+			}
+			p1 := after[446:462]
+			if p1[0] != 0x00 {
+				t.Fatalf("expected status 0x00, got 0x%02x", p1[0])
+			}
+			// LBA 2048 start CHS on 255H/63S = [32, 33, 0] (0x20, 0x21, 0x00)
+			if p1[1] != 0x20 || p1[2] != 0x21 || p1[3] != 0x00 {
+				t.Fatalf("unexpected start CHS for LBA 2048: %02x %02x %02x", p1[1], p1[2], p1[3])
+			}
+			if p1[4] != tc.wantType {
+				t.Fatalf("expected partition type 0x%02x, got 0x%02x", tc.wantType, p1[4])
+			}
+			startLBA := binary.LittleEndian.Uint32(p1[8:12])
+			countLBA := binary.LittleEndian.Uint32(p1[12:16])
+			if startLBA != 2048 || countLBA != (imgSize/512)-2048 {
+				t.Fatalf("unexpected LBA range: start=%d count=%d", startLBA, countLBA)
+			}
+			// Partitions 2..4 must be all zero
+			for i := 462; i < 510; i++ {
+				if after[i] != 0 {
+					t.Fatalf("expected partition entries 2..4 to be zero, byte %d = 0x%02x", i, after[i])
+				}
+			}
+		})
+	}
+}
+
+func TestTFFormatRealDiskExfatFallbackAndSkipFinalMountForGadget(t *testing.T) {
+	sysBlock, procMounts, storageRoot := setupFakeSysfs(t)
+	tmp := filepath.Dir(filepath.Dir(sysBlock))
+	fakeDev := filepath.Join(tmp, "dev")
+	if err := os.MkdirAll(fakeDev, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const imgSize = 8 * 1024 * 1024
+	wholeDisk := filepath.Join(fakeDev, "mmcblk1")
+	part1 := filepath.Join(fakeDev, "mmcblk1p1")
+	if err := os.WriteFile(wholeDisk, make([]byte, imgSize), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(part1, make([]byte, imgSize-1024*1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Update sysfs size to match 8 MiB test image and update procMounts to use fakeDev.
+	_ = os.WriteFile(filepath.Join(sysBlock, "mmcblk1", "size"), []byte("16384\n"), 0o644)
+	_ = os.WriteFile(procMounts, []byte("/dev/mmcblk0p1 /mnt/mu300-disk ext4 rw 0 0\n"), 0o644)
+
+	var cmds []string
+	mgr := &TFManager{
+		storageRoot:    storageRoot,
+		sysBlockDir:    sysBlock,
+		devDir:         fakeDev,
+		procMountsPath: procMounts,
+		goos:           "linux",
+		lookPath: func(name string) (string, error) {
+			// Notice: NO sfdisk and NO fdisk installed (typical minimal OpenWrt F50!)
+			switch name {
+			case "mkfs.exfat", "mount", "blockdev":
+				return "/sbin/" + name, nil
+			default:
+				return "", os.ErrNotExist
+			}
+		},
+		runCmd: func(ctx context.Context, stdin, name string, args ...string) (string, error) {
+			cmdLine := name + " " + strings.Join(args, " ")
+			cmds = append(cmds, cmdLine)
+			// Simulate OpenWrt exfat-utils mkfs.exfat which rejects -L and requires -n!
+			if name == "/sbin/mkfs.exfat" && len(args) > 0 && args[0] == "-L" {
+				return "unknown option -- L", errors.New("exit status 1")
+			}
+			return "", nil
+		},
+	}
+
+	res, err := mgr.Format(context.Background(), FormatRequest{
+		Device:         wholeDisk,
+		FSType:         "exfat",
+		Label:          "TESLADRIVE",
+		Confirm:        "FORMAT",
+		SkipFinalMount: true,
+	})
+	if err != nil {
+		t.Fatalf("Format failed: %v", err)
+	}
+	if !res.OK || res.Partition != part1 || res.MountedAt != "" {
+		t.Fatalf("expected partition=%s and MountedAt empty (SkipFinalMount), got %+v", part1, res)
+	}
+
+	// Verify MBR on wholeDisk has 0x07 (exFAT) and 0x55AA even with NO sfdisk/fdisk installed!
+	mbrBytes, err := os.ReadFile(wholeDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mbrBytes[450] != 0x07 || mbrBytes[510] != 0x55 || mbrBytes[511] != 0xaa {
+		t.Fatalf("expected native Go MBR with type 0x07, got type=0x%02x sig=%02x%02x", mbrBytes[450], mbrBytes[510], mbrBytes[511])
+	}
+
+	joined := strings.Join(cmds, "\n")
+	if !strings.Contains(joined, "/sbin/mkfs.exfat -n TESLADRIVE "+part1) {
+		t.Fatalf("expected mkfs.exfat fallback to -n on partition %s, got:\n%s", part1, joined)
+	}
+	if strings.Contains(joined, "mount -o ro") {
+		t.Fatalf("expected no final read-only Linux mount when SkipFinalMount=true, got:\n%s", joined)
 	}
 }

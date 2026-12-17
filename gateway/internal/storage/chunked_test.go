@@ -199,3 +199,166 @@ func TestBuildChunkedMP4HeaderRewritesSingleChunkToGOPChunks(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildChunkedMP4HeaderHandlesFastStartFreeAndMultiMdat(t *testing.T) {
+	samples := [][]byte{
+		[]byte("GOP1_KF_SAMPLE_0"),
+		[]byte("GOP1_PF_SAMPLE_1"),
+		[]byte("GOP1_PF_SAMPLE_2"),
+		[]byte("GOP2_KF_SAMPLE_3"),
+		[]byte("GOP2_PF_SAMPLE_4"),
+		[]byte("GOP3_KF_SAMPLE_5"),
+		[]byte("GOP3_PF_SAMPLE_6"),
+	}
+	keyframes := []uint32{1, 4, 6}
+
+	// Build a multi-mdat Tesla-like raw file:
+	// [ftyp][free][mdat(empty 8B)][mdat(samples 0..1)][mdat(samples 2..6)][moov]
+	// where sample 2 splits GOP1 across two mdat boxes!
+	ftyp := makeMP4Box("ftyp", []byte("mp42\x00\x00\x00\x00mp42isom"))
+	freeBox := makeMP4Box("free", []byte("00000000"))
+	emptyMdat := makeMP4Box("mdat", nil)
+	part1Payload := bytes.Join(samples[:2], nil)
+	part2Payload := bytes.Join(samples[2:], nil)
+	mdat1 := makeMP4Box("mdat", part1Payload)
+	mdat2 := makeMP4Box("mdat", part2Payload)
+
+	prefixBeforeMdat1 := len(ftyp) + len(freeBox) + len(emptyMdat)
+	chunk1Off := uint32(prefixBeforeMdat1 + 8)
+	chunk2Off := uint32(prefixBeforeMdat1 + len(mdat1) + 8)
+
+	mvhdBody := make([]byte, 100)
+	binary.BigEndian.PutUint32(mvhdBody[12:16], 1000)
+	binary.BigEndian.PutUint32(mvhdBody[16:20], uint32(len(samples)*1000))
+	mvhd := makeMP4Box("mvhd", mvhdBody)
+	tkhd := makeMP4Box("tkhd", make([]byte, 84))
+
+	mdhdBody := make([]byte, 24)
+	binary.BigEndian.PutUint32(mdhdBody[12:16], 1000)
+	binary.BigEndian.PutUint32(mdhdBody[16:20], uint32(len(samples)*1000))
+	mdhd := makeMP4Box("mdhd", mdhdBody)
+
+	hdlrBody := make([]byte, 25)
+	copy(hdlrBody[8:12], "vide")
+	hdlr := makeMP4Box("hdlr", hdlrBody)
+
+	vmhd := makeMP4Box("vmhd", make([]byte, 12))
+	dinf := makeMP4Box("dinf", make([]byte, 16))
+	stsd := makeMP4Box("stsd", make([]byte, 24))
+
+	var sttsB bytes.Buffer
+	sttsB.Write([]byte{0, 0, 0, 0})
+	_ = binary.Write(&sttsB, binary.BigEndian, uint32(1))
+	_ = binary.Write(&sttsB, binary.BigEndian, uint32(len(samples)))
+	_ = binary.Write(&sttsB, binary.BigEndian, uint32(1000))
+	stts := makeMP4Box("stts", sttsB.Bytes())
+
+	var stssB bytes.Buffer
+	stssB.Write([]byte{0, 0, 0, 0})
+	_ = binary.Write(&stssB, binary.BigEndian, uint32(len(keyframes)))
+	for _, kf := range keyframes {
+		_ = binary.Write(&stssB, binary.BigEndian, kf)
+	}
+	stss := makeMP4Box("stss", stssB.Bytes())
+
+	// 2 original chunks matching the 2 non-empty mdat boxes (chunk 1 has 2 samples, chunk 2 has 5 samples).
+	var stscB bytes.Buffer
+	stscB.Write([]byte{0, 0, 0, 0})
+	_ = binary.Write(&stscB, binary.BigEndian, uint32(2))
+	_ = binary.Write(&stscB, binary.BigEndian, uint32(1))
+	_ = binary.Write(&stscB, binary.BigEndian, uint32(2))
+	_ = binary.Write(&stscB, binary.BigEndian, uint32(1))
+	_ = binary.Write(&stscB, binary.BigEndian, uint32(2))
+	_ = binary.Write(&stscB, binary.BigEndian, uint32(5))
+	_ = binary.Write(&stscB, binary.BigEndian, uint32(1))
+	stsc := makeMP4Box("stsc", stscB.Bytes())
+
+	var stszB bytes.Buffer
+	stszB.Write([]byte{0, 0, 0, 0})
+	_ = binary.Write(&stszB, binary.BigEndian, uint32(0))
+	_ = binary.Write(&stszB, binary.BigEndian, uint32(len(samples)))
+	for _, s := range samples {
+		_ = binary.Write(&stszB, binary.BigEndian, uint32(len(s)))
+	}
+	stsz := makeMP4Box("stsz", stszB.Bytes())
+
+	var stcoB bytes.Buffer
+	stcoB.Write([]byte{0, 0, 0, 0})
+	_ = binary.Write(&stcoB, binary.BigEndian, uint32(2))
+	_ = binary.Write(&stcoB, binary.BigEndian, chunk1Off)
+	_ = binary.Write(&stcoB, binary.BigEndian, chunk2Off)
+	stco := makeMP4Box("stco", stcoB.Bytes())
+
+	stbl := makeMP4Box("stbl", bytes.Join([][]byte{stsd, stts, stss, stsc, stsz, stco}, nil))
+	minf := makeMP4Box("minf", bytes.Join([][]byte{vmhd, dinf, stbl}, nil))
+	mdia := makeMP4Box("mdia", bytes.Join([][]byte{mdhd, hdlr, minf}, nil))
+	trak := makeMP4Box("trak", bytes.Join([][]byte{tkhd, mdia}, nil))
+	moov := makeMP4Box("moov", bytes.Join([][]byte{mvhd, trak}, nil))
+
+	raw := bytes.Join([][]byte{ftyp, freeBox, emptyMdat, mdat1, mdat2, moov}, nil)
+
+	tmp := t.TempDir()
+	rawPath := filepath.Join(tmp, "tesla-multimdat-raw.mp4")
+	if err := os.WriteFile(rawPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also produce CopyMP4FastStart version: [ftyp][free][moov][mdat(empty)][mdat1][mdat2]!
+	fastPath := filepath.Join(tmp, "tesla-multimdat-faststart.mp4")
+	if err := CopyMP4FastStart(rawPath, fastPath); err != nil {
+		t.Fatalf("CopyMP4FastStart failed: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"raw_trailing_moov_multi_mdat", rawPath},
+		{"copy_faststart_free_before_moov_multi_mdat", fastPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hdr, err := BuildChunkedMP4Header(tc.path)
+			if err != nil {
+				t.Fatalf("BuildChunkedMP4Header failed: %v", err)
+			}
+			if hdr == nil {
+				t.Fatalf("expected non-nil chunked header")
+			}
+			// 3 GOP keyframes + 1 split across mdat1/mdat2 boundary at sample 2 = 4 chunks!
+			if hdr.ChunkCount != 4 {
+				t.Fatalf("expected 4 chunks (3 keyframes + 1 mdat boundary split), got %d", hdr.ChunkCount)
+			}
+
+			f, err := os.Open(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+
+			rs := hdr.NewVirtualReadSeeker(f)
+			virtualBytes, err := io.ReadAll(rs)
+			if err != nil {
+				t.Fatalf("read virtual stream failed: %v", err)
+			}
+
+			boxes, err := readTopLevelBoxes(bytes.NewReader(virtualBytes))
+			if err != nil || len(boxes) < 3 || boxes[0].typ != "ftyp" || boxes[1].typ != "moov" {
+				t.Fatalf("unexpected top-level boxes: %+v err=%v", boxes, err)
+			}
+			pt, err := parseVideoTrackForPreview(virtualBytes[boxes[1].offset+8 : boxes[1].offset+boxes[1].size])
+			if err != nil {
+				t.Fatalf("parse rewritten moov failed: %v", err)
+			}
+			offs, err := computeSampleOffsets(pt.stsc, pt.chunkOffsets, pt.stsz)
+			if err != nil {
+				t.Fatalf("computeSampleOffsets failed: %v", err)
+			}
+			for i, want := range samples {
+				got := virtualBytes[offs[i] : offs[i]+int64(pt.stsz[i])]
+				if !bytes.Equal(got, want) {
+					t.Fatalf("sample %d mismatch: got %q want %q", i, got, want)
+				}
+			}
+		})
+	}
+}

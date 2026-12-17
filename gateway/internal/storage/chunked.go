@@ -36,29 +36,49 @@ func BuildChunkedMP4Header(srcPath string) (*ChunkedMP4Header, error) {
 		return nil, errors.New("not a valid mp4")
 	}
 
-	var ftypBox, moovBox, mdatBox *mp4TopBox
+	var ftypBox, moovBox *mp4TopBox
+	moovIdx := -1
+	firstMdatIdx, lastMdatIdx := -1, -1
 	for i := range boxes {
-		switch boxes[i].typ {
-		case "ftyp":
-			if ftypBox == nil {
-				ftypBox = &boxes[i]
+		b := &boxes[i]
+		if b.typ == "ftyp" && ftypBox == nil && b.offset == 0 {
+			ftypBox = b
+			continue
+		}
+		if b.typ == "moov" && moovBox == nil {
+			moovBox = b
+			moovIdx = i
+			continue
+		}
+		if b.typ == "mdat" {
+			if firstMdatIdx == -1 {
+				firstMdatIdx = i
 			}
-		case "moov":
-			if moovBox == nil {
-				moovBox = &boxes[i]
-			}
-		case "mdat":
-			if mdatBox == nil {
-				mdatBox = &boxes[i]
-			}
+			lastMdatIdx = i
 		}
 	}
-	if ftypBox == nil || moovBox == nil || mdatBox == nil {
+	if ftypBox == nil || moovBox == nil || firstMdatIdx == -1 {
 		return nil, errors.New("missing ftyp/moov/mdat box")
+	}
+	if moovIdx > firstMdatIdx && moovIdx < lastMdatIdx {
+		return nil, errors.New("moov located between mdat boxes")
 	}
 	if ftypBox.size <= 8 || ftypBox.size > 4096 || moovBox.size <= 8 || moovBox.size > 16<<20 {
 		return nil, errors.New("unexpected ftyp/moov size")
 	}
+
+	// Verify the media payload span [firstMdat .. lastMdat] forms one contiguous byte range on disk.
+	// Any leading/trailing free/skip boxes outside [firstMdat .. lastMdat] (such as [ftyp][free][moov][mdat]
+	// produced by CopyMP4FastStart) are cleanly excluded from the zero-copy payload window.
+	payloadStart := boxes[firstMdatIdx].offset
+	payloadEnd := boxes[firstMdatIdx].offset + boxes[firstMdatIdx].size
+	for i := firstMdatIdx + 1; i <= lastMdatIdx; i++ {
+		if boxes[i].offset != payloadEnd {
+			return nil, errors.New("non-contiguous boxes inside mdat span")
+		}
+		payloadEnd += boxes[i].size
+	}
+	payloadSize := payloadEnd - payloadStart
 
 	ftypBytes := make([]byte, ftypBox.size)
 	if _, err := f.Seek(ftypBox.offset, io.SeekStart); err != nil {
@@ -81,83 +101,76 @@ func BuildChunkedMP4Header(srcPath string) (*ChunkedMP4Header, error) {
 		return nil, errors.New("video track metadata incomplete")
 	}
 
-	alreadyFastStart := moovBox.offset < mdatBox.offset
-	if alreadyFastStart && len(pt.chunkOffsets) >= len(pt.stss) {
-		return nil, nil
-	}
-
 	sampleOffsets, err := computeSampleOffsets(pt.stsc, pt.chunkOffsets, pt.stsz)
 	if err != nil {
 		return nil, err
 	}
 
-	// Build GOP chunk boundaries (0-based sample indices).
-	// Include any leading samples before the first keyframe as chunk 0 if stss[0] > 1.
-	gopStarts := make([]int, 0, len(pt.stss)+1)
-	firstKF := int(pt.stss[0]) - 1
-	if firstKF > 0 && firstKF < len(pt.stsz) {
-		gopStarts = append(gopStarts, 0)
+	alreadyFastStart := moovBox.offset < payloadStart
+	if alreadyFastStart && len(pt.chunkOffsets) >= len(pt.stss) {
+		chunkStartSet := make(map[int64]struct{}, len(pt.chunkOffsets))
+		for _, co := range pt.chunkOffsets {
+			chunkStartSet[co] = struct{}{}
+		}
+		allKFAligned := true
+		for _, sNum := range pt.stss {
+			idx := int(sNum) - 1
+			if idx >= 0 && idx < len(sampleOffsets) {
+				if _, ok := chunkStartSet[sampleOffsets[idx]]; !ok {
+					allKFAligned = false
+					break
+				}
+			}
+		}
+		if allKFAligned {
+			return nil, nil
+		}
 	}
+
+	// Mark every keyframe in stss as a mandatory GOP chunk boundary, AND also split a new
+	// chunk whenever two adjacent samples are non-contiguous on disk (e.g. across multi-mdat headers).
+	isKeyframe := make(map[int]bool, len(pt.stss))
 	for _, sNum := range pt.stss {
 		idx := int(sNum) - 1
-		if idx < 0 || idx >= len(pt.stsz) {
-			continue
+		if idx >= 0 && idx < len(pt.stsz) {
+			isKeyframe[idx] = true
 		}
-		if len(gopStarts) > 0 && idx <= gopStarts[len(gopStarts)-1] {
-			continue
-		}
-		gopStarts = append(gopStarts, idx)
-	}
-	if len(gopStarts) == 0 {
-		return nil, errors.New("no valid gop starts")
 	}
 
-	mdatDataStart := mdatBox.offset + mdatBox.headerLen
-	mdatEnd := mdatBox.offset + mdatBox.size
-
-	chunkOrigOffsets := make([]int64, len(gopStarts))
-	chunkSampleCounts := make([]uint32, len(gopStarts))
-	for k, startIdx := range gopStarts {
-		endIdx := len(pt.stsz)
-		if k+1 < len(gopStarts) {
-			endIdx = gopStarts[k+1]
+	var chunkOrigOffsets []int64
+	var chunkSampleCounts []uint32
+	for s := 0; s < len(pt.stsz); s++ {
+		off := sampleOffsets[s]
+		sz := int64(pt.stsz[s])
+		if off < payloadStart+8 || off+sz > payloadEnd {
+			return nil, errors.New("sample offset outside payload bounds")
 		}
-		if endIdx <= startIdx {
-			return nil, errors.New("invalid gop sample range")
+		needNewChunk := s == 0 || isKeyframe[s] || off != sampleOffsets[s-1]+int64(pt.stsz[s-1])
+		if needNewChunk {
+			chunkOrigOffsets = append(chunkOrigOffsets, off)
+			chunkSampleCounts = append(chunkSampleCounts, 1)
+		} else {
+			chunkSampleCounts[len(chunkSampleCounts)-1]++
 		}
-		// Verify every sample inside this GOP is contiguous and lives inside mdat.
-		curOff := sampleOffsets[startIdx]
-		if curOff < mdatDataStart {
-			return nil, errors.New("sample offset precedes mdat")
-		}
-		for s := startIdx; s < endIdx; s++ {
-			if sampleOffsets[s] != curOff {
-				return nil, errors.New("non-contiguous samples inside gop")
-			}
-			curOff += int64(pt.stsz[s])
-		}
-		if curOff > mdatEnd {
-			return nil, errors.New("sample exceeds mdat bounds")
-		}
-		chunkOrigOffsets[k] = sampleOffsets[startIdx]
-		chunkSampleCounts[k] = uint32(endIdx - startIdx)
+	}
+	if len(chunkOrigOffsets) == 0 {
+		return nil, errors.New("no valid chunks constructed")
 	}
 
 	// Decide 32-bit stco vs 64-bit co64 deterministically across both passes.
-	// Worst-case new moov growth is bounded well under 2 MiB.
-	use64 := (int64(len(ftypBytes)) + moovBox.size + int64(len(gopStarts)*16) + mdatBox.size) > 0xffffffff
+	use64 := (int64(len(ftypBytes)) + moovBox.size + int64(len(chunkOrigOffsets)*16) + payloadSize) > 0xffffffff
 
 	// Pass 1: build draft moov with delta=0 to measure exact final moov length.
-	draftMoov, err := rewriteMoovGOPChunks(moovBody, chunkOrigOffsets, chunkSampleCounts, mdatBox.offset, mdatEnd, 0, use64)
+	draftMoov, err := rewriteMoovGOPChunks(moovBody, chunkOrigOffsets, chunkSampleCounts, payloadStart, payloadEnd, 0, use64)
 	if err != nil {
 		return nil, err
 	}
 
-	newMdatOffset := int64(len(ftypBytes)) + int64(len(draftMoov))
-	mdatDelta := newMdatOffset - mdatBox.offset
+	newPayloadOffset := int64(len(ftypBytes)) + int64(len(draftMoov))
+	payloadDelta := newPayloadOffset - payloadStart
 
 	// Pass 2: build final moov with exact shifted chunk offsets.
-	finalMoov, err := rewriteMoovGOPChunks(moovBody, chunkOrigOffsets, chunkSampleCounts, mdatBox.offset, mdatEnd, mdatDelta, use64)
+	finalMoov, err := rewriteMoovGOPChunks(moovBody, chunkOrigOffsets, chunkSampleCounts, payloadStart, payloadEnd, payloadDelta, use64)
 	if err != nil {
 		return nil, err
 	}
@@ -171,10 +184,10 @@ func BuildChunkedMP4Header(srcPath string) (*ChunkedMP4Header, error) {
 
 	return &ChunkedMP4Header{
 		Prefix:     prefix,
-		MdatOffset: mdatBox.offset,
-		MdatSize:   mdatBox.size,
-		TotalSize:  int64(len(prefix)) + mdatBox.size,
-		ChunkCount: len(gopStarts),
+		MdatOffset: payloadStart,
+		MdatSize:   payloadSize,
+		TotalSize:  int64(len(prefix)) + payloadSize,
+		ChunkCount: len(chunkOrigOffsets),
 	}, nil
 }
 

@@ -83,4 +83,29 @@ final class TeslaSentryTests: XCTestCase {
         XCTAssertEqual(MultiCameraPlaybackController.formatSpeed(1.5 * 1024 * 1024), "1.5 MB/s")
         controller.teardown()
     }
+
+    func testBufferMetricsAcceptsLeadingGOPKeyframeSnap() {
+        // When seeking to 45.0s on a Tesla HW4 clip, AVPlayer may buffer from the next sync keyframe (e.g. 45.8s).
+        let snapped = MultiCameraPlaybackController.computeBufferMetrics(
+            ranges: [(start: 45.8, duration: 1.2)],
+            at: 45.0
+        )
+        XCTAssertEqual(snapped.leadSec, 1.2, accuracy: 0.001)
+        XCTAssertEqual(snapped.maxEndSec, 47.0, accuracy: 0.001)
+
+        // When starting at 0.0s with an initial PTS offset of 0.52s, leadSec reflects actual buffered duration.
+        let initialPTS = MultiCameraPlaybackController.computeBufferMetrics(
+            ranges: [(start: 0.52, duration: 0.9)],
+            at: 0.0
+        )
+        XCTAssertEqual(initialPTS.leadSec, 0.9, accuracy: 0.001)
+
+        // Unrelated range far ahead (>1.6s) is still ignored for leadSec while tracking maxEndSec.
+        let far = MultiCameraPlaybackController.computeBufferMetrics(
+            ranges: [(start: 0.0, duration: 12.0)],
+            at: 45.0
+        )
+        XCTAssertEqual(far.leadSec, 0.0, accuracy: 0.001)
+        XCTAssertEqual(far.maxEndSec, 12.0, accuracy: 0.001)
+    }
 }

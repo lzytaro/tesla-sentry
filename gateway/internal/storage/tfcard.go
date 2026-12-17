@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -57,10 +58,11 @@ type TFInventory struct {
 
 // FormatRequest defines parameters for safely formatting a removable TF card for TeslaCam.
 type FormatRequest struct {
-	Device  string `json:"device"`
-	FSType  string `json:"fs_type"`
-	Label   string `json:"label"`
-	Confirm string `json:"confirm"`
+	Device         string `json:"device"`
+	FSType         string `json:"fs_type"`
+	Label          string `json:"label"`
+	Confirm        string `json:"confirm"`
+	SkipFinalMount bool   `json:"skip_final_mount,omitempty"`
 }
 
 // FormatResult summarizes a completed TF card format + TeslaCam initialization.
@@ -103,6 +105,7 @@ type TFManager struct {
 	storageRoot    string
 	dataDir        string
 	sysBlockDir    string
+	devDir         string
 	procMountsPath string
 	gadgetLUNGlob  string
 	goos           string
@@ -119,6 +122,7 @@ func NewTFManager(storageRoot, dataDir string, logFn func(ctx context.Context, l
 		storageRoot:    strings.TrimSpace(storageRoot),
 		dataDir:        strings.TrimSpace(dataDir),
 		sysBlockDir:    "/sys/block",
+		devDir:         "/dev",
 		procMountsPath: "/proc/mounts",
 		gadgetLUNGlob:  "/sys/kernel/config/usb_gadget/*/functions/mass_storage*/lun.*/file",
 		goos:           runtime.GOOS,
@@ -126,6 +130,13 @@ func NewTFManager(storageRoot, dataDir string, logFn func(ctx context.Context, l
 		runCmd:         defaultRunCmd,
 		logFn:          logFn,
 	}
+}
+
+func (m *TFManager) devPrefix() string {
+	if strings.TrimSpace(m.devDir) == "" {
+		return "/dev"
+	}
+	return filepath.Clean(m.devDir)
 }
 
 func defaultRunCmd(ctx context.Context, stdin string, name string, args ...string) (string, error) {
@@ -292,7 +303,7 @@ func (m *TFManager) listRemovableDisks(mounts []mountEntry) []TFDiskInfo {
 			model = strings.TrimSpace(vendor + " " + mod)
 		}
 
-		devPath := "/dev/" + name
+		devPath := filepath.Join(m.devPrefix(), name)
 		parts := m.discoverPartitions(sysPath, name, mounts)
 
 		targetPart := devPath
@@ -476,7 +487,7 @@ func (m *TFManager) discoverPartitions(sysDiskPath, diskName string, mounts []mo
 			continue
 		}
 		pSize := readSectorsBytes(filepath.Join(sysDiskPath, pname, "size"))
-		pDev := "/dev/" + pname
+		pDev := filepath.Join(m.devPrefix(), pname)
 		info := TFPartitionInfo{
 			Device:    pDev,
 			SizeBytes: pSize,
@@ -619,21 +630,43 @@ func (m *TFManager) Format(ctx context.Context, req FormatRequest) (FormatResult
 	}
 
 	var mkfsBin string
-	var mkfsArgs func(part string) []string
+	var mkfsCandidates func(part string, diskBytes uint64) [][]string
 	if fsType == "exfat" {
 		if p, ok := m.findTool("mkfs.exfat"); ok {
 			mkfsBin = p
-			mkfsArgs = func(part string) []string { return []string{"-L", label, part} }
+			// Support both exfatprogs (-L / -n) and OpenWrt exfat-utils (-n only).
+			mkfsCandidates = func(part string, _ uint64) [][]string {
+				return [][]string{
+					{"-L", label, part},
+					{"-n", label, part},
+				}
+			}
 		} else if p, ok := m.findTool("mkexfatfs"); ok {
 			mkfsBin = p
-			mkfsArgs = func(part string) []string { return []string{"-n", label, part} }
+			mkfsCandidates = func(part string, _ uint64) [][]string {
+				return [][]string{{"-n", label, part}}
+			}
 		} else {
 			return FormatResult{}, errors.New("缺少 exFAT 格式化工具，请在 F50 安装：opkg update && opkg install exfat-mkfs kmod-fs-exfat")
 		}
 	} else {
 		if p, ok := m.findTool("mkfs.vfat", "mkfs.fat"); ok {
 			mkfsBin = p
-			mkfsArgs = func(part string) []string { return []string{"-F", "32", "-n", label, part} }
+			mkfsCandidates = func(part string, diskBytes uint64) [][]string {
+				// Use 32 KiB clusters (-s 64 -S 512) on >32GB (64GB+) cards for fast, standard Tesla MCU mounting,
+				// with automatic fallbacks for smaller cards or minimal BusyBox mkfs.vfat applets.
+				if diskBytes > 34_000_000_000 {
+					return [][]string{
+						{"-F", "32", "-s", "64", "-S", "512", "-n", label, part},
+						{"-F", "32", "-n", label, part},
+						{"-n", label, part},
+					}
+				}
+				return [][]string{
+					{"-F", "32", "-n", label, part},
+					{"-n", label, part},
+				}
+			}
 		} else {
 			return FormatResult{}, errors.New("缺少 FAT32 格式化工具，请在 F50 安装：opkg update && opkg install dosfstools kmod-fs-vfat")
 		}
@@ -679,52 +712,82 @@ func (m *TFManager) Format(ctx context.Context, req FormatRequest) (FormatResult
 		addStep("已安全卸载该卡原有挂载点")
 	}
 
-	// Step 3: Create clean MBR single primary partition if sfdisk or fdisk is available.
-	targetPart := disk.Device
-	partTypeCode := "0c" // FAT32 LBA
-	if fsType == "exfat" {
-		partTypeCode = "07" // HPFS/NTFS/exFAT
-	}
+	// Step 3: Deterministically wipe stale MBR/GPT headers (both primary LBA 1..33 and backup GPT at disk end)
+	// and write a clean 1-MiB-aligned single primary MBR partition (0x0C for FAT32, 0x07 for exFAT).
 	expectedPart := expectedFirstPartition(disk.Device)
-	partitioned := false
-
-	if sfdiskBin, ok := m.findTool("sfdisk"); ok {
-		script := fmt.Sprintf("label: dos\n,,%s,*\n", partTypeCode)
-		if out, err := m.runCmd(ctx, script, sfdiskBin, "--wipe", "always", disk.Device); err == nil {
-			partitioned = true
-			addStep("已通过 sfdisk 重建 MBR 单分区表")
-		} else {
-			addStep("sfdisk 分区跳过（将尝试 fdisk 或整盘格式化）：" + out)
-		}
-	}
-	if !partitioned {
-		if fdiskBin, ok := m.findTool("fdisk"); ok {
-			// o = new DOS table, n = new partition, p = primary, 1 = part 1, default start/end, t = type, w = write
-			fdiskInput := fmt.Sprintf("o\nn\np\n1\n\n\nt\n%s\nw\n", strings.TrimPrefix(partTypeCode, "0"))
-			if _, err := m.runCmd(ctx, fdiskInput, fdiskBin, disk.Device); err == nil {
-				partitioned = true
-				addStep("已通过 fdisk 重建 MBR 单分区表")
-			}
-		}
+	targetPart := expectedPart
+	partTypeCode := "0c"
+	if fsType == "exfat" {
+		partTypeCode = "07"
 	}
 
-	if partitioned {
-		if pp, ok := m.findTool("partprobe"); ok {
-			_, _ = m.runCmd(ctx, "", pp, disk.Device)
+	if _, statErr := os.Stat(disk.Device); statErr == nil {
+		if err := writeCleanSinglePartitionMBR(disk.Device, disk.SizeBytes, fsType); err != nil {
+			return FormatResult{}, fmt.Errorf("重建 MBR 分区表失败：%w", err)
 		}
-		// Wait briefly for kernel/hotplug to create partition node (e.g. /dev/mmcblk1p1).
-		for i := 0; i < 10; i++ {
+		addStep("已清除残留 GPT/旧引导签名并写入 1MiB 对齐标准 MBR 单分区表")
+
+		_ = rereadPartitionTable(disk.Device)
+		if bdBin, ok := m.findTool("blockdev"); ok {
+			_, _ = m.runCmd(ctx, "", bdBin, "--rereadpt", disk.Device)
+		}
+		if ppBin, ok := m.findTool("partprobe"); ok {
+			_, _ = m.runCmd(ctx, "", ppBin, disk.Device)
+		}
+
+		partReady := false
+		partSysDevPath := filepath.Join(m.sysBlockDir, disk.Name, filepath.Base(expectedPart), "dev")
+		for i := 0; i < 16; i++ {
 			if _, err := os.Stat(expectedPart); err == nil {
-				targetPart = expectedPart
+				partReady = true
 				break
+			}
+			if maj, min, ok := parseSysDevMajorMinor(readTrimmed(partSysDevPath)); ok {
+				_ = ensureBlockDeviceNode(expectedPart, maj, min)
+				if _, err := os.Stat(expectedPart); err == nil {
+					partReady = true
+					break
+				}
+			}
+			if i == 3 {
+				if mdevBin, ok := m.findTool("mdev"); ok {
+					_, _ = m.runCmd(ctx, "", mdevBin, "-s")
+				}
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
+		// Never silently format whole-disk superfloppy after writing an MBR (which would overwrite LBA 0!).
+		if !partReady {
+			return FormatResult{}, fmt.Errorf("内核尚未生成分区节点 %s（设备可能仍被占用），请先暂停车机 USB 模拟后重试", expectedPart)
+		}
+	} else {
+		// Mock/test fallback when /dev node is synthetic in unit tests.
+		targetPart = disk.Device
+		if sfdiskBin, ok := m.findTool("sfdisk"); ok {
+			script := fmt.Sprintf("label: dos\n,,%s\n", partTypeCode)
+			if _, err := m.runCmd(ctx, script, sfdiskBin, "--wipe", "always", disk.Device); err == nil {
+				addStep("已通过 sfdisk 重建 MBR 单分区表")
+				if _, err := os.Stat(expectedPart); err == nil {
+					targetPart = expectedPart
+				}
+			}
+		}
 	}
 
-	// Step 4: Format filesystem (FAT32 or exFAT).
-	if out, err := m.runCmd(ctx, "", mkfsBin, mkfsArgs(targetPart)...); err != nil {
-		return FormatResult{}, fmt.Errorf("格式化 %s（%s）失败：%v %s", targetPart, fsType, err, out)
+	// Step 4: Format filesystem (FAT32 or exFAT) on the partition device.
+	var lastMkfsOut string
+	var lastMkfsErr error
+	for _, args := range mkfsCandidates(targetPart, disk.SizeBytes) {
+		out, err := m.runCmd(ctx, "", mkfsBin, args...)
+		if err == nil {
+			lastMkfsErr = nil
+			break
+		}
+		lastMkfsOut = out
+		lastMkfsErr = err
+	}
+	if lastMkfsErr != nil {
+		return FormatResult{}, fmt.Errorf("格式化 %s（%s）失败：%v %s", targetPart, fsType, lastMkfsErr, lastMkfsOut)
 	}
 	addStep(fmt.Sprintf("已将 %s 格式化为 %s（卷标 %s）", targetPart, strings.ToUpper(fsType), label))
 
@@ -735,8 +798,8 @@ func (m *TFManager) Format(ctx context.Context, req FormatRequest) (FormatResult
 	}
 	defer os.RemoveAll(tmpMount)
 
-	if out, err := m.runCmd(ctx, "", "mount", targetPart, tmpMount); err != nil {
-		return FormatResult{}, fmt.Errorf("挂载新分区初始化目录失败（请确认内核已安装对应文件系统驱动）：%v %s", err, out)
+	if out, err := m.mountNewFilesystem(ctx, targetPart, tmpMount, fsType); err != nil {
+		return FormatResult{}, fmt.Errorf("挂载新分区初始化目录失败（请确认内核已安装 kmod-fs-%s 驱动）：%v %s", fsType, err, out)
 	}
 	for _, sub := range []string{"RecentClips", "SavedClips", "SentryClips"} {
 		if err := os.MkdirAll(filepath.Join(tmpMount, "TeslaCam", sub), 0o755); err != nil {
@@ -748,11 +811,15 @@ func (m *TFManager) Format(ctx context.Context, req FormatRequest) (FormatResult
 	if out, err := m.runCmd(ctx, "", "umount", tmpMount); err != nil {
 		return FormatResult{}, fmt.Errorf("卸载临时初始化目录失败：%v %s", err, out)
 	}
-	addStep("已初始化 TeslaCam/RecentClips、SavedClips、SentryClips 目录")
+	// Flush both partition & whole-disk kernel block buffers so Linux USB f_mass_storage
+	// never serves stale pre-format cached sectors from the whole-disk block address_space!
+	m.flushDiskCaches(ctx, disk.Device, targetPart)
+	addStep("已初始化 TeslaCam/RecentClips、SavedClips、SentryClips 目录并刷新块缓存")
 
-	// Step 6: Mount read-only onto storageRoot so gateway immediately sees a clean TeslaCam volume.
+	// Step 6: In direct read-only mode, mount onto storageRoot; in usb_gadget mode (SkipFinalMount=true),
+	// keep the block device completely unmounted on Linux so it can be cleanly exposed to Tesla!
 	mountedAt := ""
-	if m.storageRoot != "" {
+	if !req.SkipFinalMount && m.storageRoot != "" {
 		if err := os.MkdirAll(m.storageRoot, 0o755); err != nil {
 			return FormatResult{}, fmt.Errorf("创建 %s 失败：%w", m.storageRoot, err)
 		}
@@ -800,4 +867,145 @@ func expectedFirstPartition(diskDev string) string {
 		return diskDev + "p1"
 	}
 	return diskDev + "1"
+}
+
+func (m *TFManager) mountNewFilesystem(ctx context.Context, part, mountPoint, fsType string) (string, error) {
+	out, err := m.runCmd(ctx, "", "mount", "-t", fsType, part, mountPoint)
+	if err == nil {
+		return out, nil
+	}
+	if mpBin, ok := m.findTool("modprobe"); ok {
+		_, _ = m.runCmd(ctx, "", mpBin, fsType)
+	}
+	if out2, err2 := m.runCmd(ctx, "", "mount", part, mountPoint); err2 == nil {
+		return out2, nil
+	}
+	return out, err
+}
+
+func (m *TFManager) flushDiskCaches(ctx context.Context, wholeDisk, partDev string) {
+	_, _ = m.runCmd(ctx, "", "sync")
+	if partDev != "" && partDev != wholeDisk {
+		_ = flushBlockDeviceBuffers(partDev)
+	}
+	if wholeDisk != "" {
+		_ = flushBlockDeviceBuffers(wholeDisk)
+	}
+	if bdBin, ok := m.findTool("blockdev"); ok {
+		if partDev != "" && partDev != wholeDisk {
+			_, _ = m.runCmd(ctx, "", bdBin, "--flushbufs", partDev)
+		}
+		if wholeDisk != "" {
+			_, _ = m.runCmd(ctx, "", bdBin, "--flushbufs", wholeDisk)
+		}
+	}
+}
+
+func parseSysDevMajorMinor(raw string) (uint32, uint32, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	maj, err1 := strconv.ParseUint(parts[0], 10, 32)
+	min, err2 := strconv.ParseUint(parts[1], 10, 32)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return uint32(maj), uint32(min), true
+}
+
+// writeCleanSinglePartitionMBR wipes stale primary/backup GPT tables and old superblocks,
+// then writes a standard 512-byte DOS MBR with a single 1-MiB-aligned primary partition
+// (type 0x0C FAT32 LBA for vfat, or 0x07 exFAT/NTFS for exfat) for maximum Tesla compatibility.
+func writeCleanSinglePartitionMBR(devPath string, diskSizeBytes uint64, fsType string) error {
+	f, err := os.OpenFile(devPath, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	if diskSizeBytes == 0 {
+		if info, statErr := f.Stat(); statErr == nil && info.Size() > 0 {
+			diskSizeBytes = uint64(info.Size())
+		}
+	}
+	const (
+		sectorSize = 512
+		oneMiB     = 1024 * 1024
+		startLBA   = uint32(2048) // 1 MiB alignment
+	)
+	totalSectors := diskSizeBytes / sectorSize
+	if totalSectors <= uint64(startLBA)+2048 {
+		return fmt.Errorf("设备容量过小（%d 扇区），无法创建 1MiB 对齐分区", totalSectors)
+	}
+
+	zeroMiB := make([]byte, oneMiB)
+	// 1. Wipe [0 .. 1 MiB): destroys old MBR/superfloppy VBR + Primary GPT Header & Partition Array (LBA 1..33).
+	if _, err := f.WriteAt(zeroMiB, 0); err != nil {
+		return err
+	}
+	// 2. Wipe [1 MiB .. 2 MiB): destroys any stale filesystem superblock at Partition 1 start (LBA 2048).
+	if diskSizeBytes >= 2*oneMiB {
+		_, _ = f.WriteAt(zeroMiB, oneMiB)
+	}
+	// 3. Wipe trailing 1 MiB: destroys Backup GPT Partition Array & Backup GPT Header at disk end!
+	if diskSizeBytes >= 4*oneMiB {
+		_, _ = f.WriteAt(zeroMiB, int64(diskSizeBytes-oneMiB))
+	}
+
+	remSectors := totalSectors - uint64(startLBA)
+	var countLBA uint32
+	if remSectors > 0xffffffff {
+		countLBA = 0xffffffff
+	} else {
+		countLBA = uint32(remSectors)
+	}
+
+	partType := byte(0x0c) // W95 FAT32 (LBA)
+	if fsType == "exfat" {
+		partType = 0x07 // HPFS/NTFS/exFAT
+	}
+
+	var mbr [sectorSize]byte
+	// Non-zero 32-bit NT Disk Signature at 0x1B8 so Linux PARTUUID and Tesla automounter identify the disk cleanly.
+	diskSig := uint32(time.Now().UnixNano()) | 0x54530001
+	binary.LittleEndian.PutUint32(mbr[440:444], diskSig)
+
+	// Partition Entry #1 at 0x1BE (446..461)
+	startCHS := encodeMBRCHS(startLBA)
+	endCHS := encodeMBRCHS(startLBA + countLBA - 1)
+	mbr[446] = 0x00 // Non-bootable removable media data partition
+	copy(mbr[447:450], startCHS[:])
+	mbr[450] = partType
+	copy(mbr[451:454], endCHS[:])
+	binary.LittleEndian.PutUint32(mbr[454:458], startLBA)
+	binary.LittleEndian.PutUint32(mbr[458:462], countLBA)
+
+	// Boot sector signature
+	mbr[510] = 0x55
+	mbr[511] = 0xaa
+
+	if _, err := f.WriteAt(mbr[:], 0); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+func encodeMBRCHS(lba uint32) [3]byte {
+	const (
+		heads   = 255
+		sectors = 63
+	)
+	cyl := lba / (heads * sectors)
+	if cyl >= 1023 {
+		return [3]byte{0xfe, 0xff, 0xff}
+	}
+	rem := lba % (heads * sectors)
+	head := rem / sectors
+	sec := (rem % sectors) + 1
+	return [3]byte{
+		byte(head),
+		byte((sec & 0x3f) | ((cyl >> 2) & 0xc0)),
+		byte(cyl & 0xff),
+	}
 }

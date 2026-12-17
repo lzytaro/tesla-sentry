@@ -1975,17 +1975,26 @@
     }
     const availFS = tf.available_fs || [];
     const canFormat = availFS.length > 0;
+    const isGadgetMode = (state.settings && state.settings.storage_mode === 'usb_gadget') || !!(state.gadget && state.gadget.supported);
     const rows = disks.map(d => {
       const sizeStr = formatBytes(d.size_bytes);
       const modelStr = d.model ? ` · ${escHTML(d.model)}` : '';
-      const mountDesc = d.mounted_at
-        ? `已挂载 ${escHTML(d.mounted_at)}${d.fs_type ? ` (${escHTML(d.fs_type.toUpperCase())})` : ''}${d.has_teslacam ? ' · 含 TeslaCam' : ' · 无 TeslaCam'}`
-        : `未挂载${d.target_partition && d.target_partition !== d.device ? ` · 分区 ${escHTML(d.target_partition)}` : ''}`;
+      let mountDesc = '';
+      if (d.in_use_by_gadget) {
+        mountDesc = `已挂载至车机 USB${d.target_partition && d.target_partition !== d.device ? ` · 分区 ${escHTML(d.target_partition)}` : ''}`;
+      } else if (d.mounted_at) {
+        mountDesc = `本地挂载 ${escHTML(d.mounted_at)}${d.fs_type ? ` (${escHTML(d.fs_type.toUpperCase())})` : ''}${d.has_teslacam ? ' · 含 TeslaCam' : ' · 无 TeslaCam'}`;
+      } else {
+        mountDesc = `未挂载${d.target_partition && d.target_partition !== d.device ? ` · 分区 ${escHTML(d.target_partition)}` : ''}`;
+      }
+      const mountBtnHtml = isGadgetMode
+        ? `<button type="button" class="btn-secondary btn-sm" data-tf-gadget-attach="${escHTML(d.device)}">${d.in_use_by_gadget ? '重新挂载车机' : '挂载到车机'}</button>`
+        : `<button type="button" class="btn-secondary btn-sm" data-tf-mount="${escHTML(d.device)}">只读挂载</button>`;
       return `
         <div class="row">
           <span class="label">${escHTML(d.kind)} (${escHTML(sizeStr)})<span class="sub">${escHTML(d.device)}${modelStr} · ${mountDesc}</span></span>
           <div class="tf-actions">
-            <button type="button" class="btn-secondary btn-sm" data-tf-mount="${escHTML(d.device)}">只读挂载</button>
+            ${mountBtnHtml}
             <button type="button" class="btn-danger btn-sm" data-tf-format="${escHTML(d.device)}" ${canFormat ? '' : 'disabled'}>格式化</button>
           </div>
         </div>
@@ -1995,6 +2004,28 @@
       rows.push(`<div class="row row-stack"><span class="sub" style="margin:0;color:#9a5700;">${escHTML(tf.hint)}</span></div>`);
     }
     host.innerHTML = rows.join('');
+
+    host.querySelectorAll('[data-tf-gadget-attach]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const dev = btn.dataset.tfGadgetAttach;
+        const origLabel = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '挂载中...';
+        try {
+          await api('/api/v1/storage/gadget/attach', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ device: dev })
+          });
+          toast('已重新挂载到特斯拉车机，请等待车机 3~5 秒识别');
+          await loadAll();
+        } catch (e) {
+          toast('挂载到车机失败：' + e.message);
+          btn.disabled = false;
+          btn.textContent = origLabel;
+        }
+      });
+    });
 
     host.querySelectorAll('[data-tf-mount]').forEach(btn => {
       btn.addEventListener('click', async () => {
@@ -2026,11 +2057,19 @@
         document.getElementById('tfTargetDesc').textContent = `${disk.device}（${disk.kind} · ${formatBytes(disk.size_bytes)}${disk.model ? ' · ' + disk.model : ''}）`;
         const fsSel = document.getElementById('tfFsType');
         fsSel.innerHTML = '';
-        if (availFS.includes('vfat')) {
-          fsSel.insertAdjacentHTML('beforeend', '<option value="vfat">FAT32（推荐，特斯拉兼容性最好）</option>');
-        }
-        if (availFS.includes('exfat')) {
-          fsSel.insertAdjacentHTML('beforeend', '<option value="exfat">exFAT（适合 64GB+ 大容量卡）</option>');
+        const isLargeCard = (disk.size_bytes || 0) > 34 * 1024 * 1024 * 1024;
+        if (isLargeCard && availFS.includes('exfat')) {
+          fsSel.insertAdjacentHTML('beforeend', '<option value="exfat">exFAT（推荐 64GB+ 大容量卡，特斯拉原生格式）</option>');
+          if (availFS.includes('vfat')) {
+            fsSel.insertAdjacentHTML('beforeend', '<option value="vfat">FAT32（32KB 簇兼容模式）</option>');
+          }
+        } else {
+          if (availFS.includes('vfat')) {
+            fsSel.insertAdjacentHTML('beforeend', '<option value="vfat">FAT32（推荐 ≤32GB 卡，兼容性最好）</option>');
+          }
+          if (availFS.includes('exfat')) {
+            fsSel.insertAdjacentHTML('beforeend', '<option value="exfat">exFAT（适合 64GB+ 大容量卡）</option>');
+          }
         }
         document.getElementById('tfConfirmInput').value = '';
         document.getElementById('tfFormatErr').classList.remove('show');

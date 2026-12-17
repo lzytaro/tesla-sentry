@@ -206,15 +206,20 @@ func (g *GadgetManager) EnsureAttachedAuto(ctx context.Context) (bool, error) {
 			break
 		}
 	}
-	if _, err := g.Attach(ctx, target); err != nil {
+	if _, err := g.attachWithOptions(ctx, target, false); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
 // Attach exposes a safe removable TF/SD/USB device via Linux configfs mass_storage.0
-// alongside existing gadget functions (preserving NCM/ACM/ADB).
+// alongside existing gadget functions (preserving NCM/ACM/ADB), forcing a clean UDC + LUN
+// rebind and block-cache flush so Tesla immediately enumerates any freshly formatted volume.
 func (g *GadgetManager) Attach(ctx context.Context, device string) (GadgetStatus, error) {
+	return g.attachWithOptions(ctx, device, true)
+}
+
+func (g *GadgetManager) attachWithOptions(ctx context.Context, device string, forceRebind bool) (GadgetStatus, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -244,15 +249,25 @@ func (g *GadgetManager) Attach(ctx context.Context, device string) (GadgetStatus
 	if !ok {
 		return GadgetStatus{}, errors.New("未找到可安全暴露给车机的外置 TF / USB 设备")
 	}
-	// Always expose whole disk (e.g. /dev/mmcblk1) to Tesla USB host.
+	// Always expose whole disk (e.g. /dev/mmcblk1) to Tesla USB host so Tesla sees the MBR partition table.
 	exposeDev := disk.Device
 
 	g.pausedByUser = false
 
-	// Idempotent check: already linked and backing exposeDev -> skip UDC rebind so Tesla isn't disrupted.
-	lunDir := filepath.Join(gadgetDir, "functions", "mass_storage.0", "lun.0")
-	if g.findMassStorageLink(gadgetDir) != "" && readTrimmed(filepath.Join(lunDir, "file")) == exposeDev {
+	funcDir := filepath.Join(gadgetDir, "functions", "mass_storage.0")
+	lunDir := filepath.Join(funcDir, "lun.0")
+	// Idempotent check (auto-attach background loop only): skip UDC rebind if already healthy and writable.
+	if !forceRebind &&
+		g.findMassStorageLink(gadgetDir) != "" &&
+		readTrimmed(filepath.Join(lunDir, "file")) == exposeDev &&
+		readTrimmed(filepath.Join(lunDir, "ro")) != "1" &&
+		readTrimmed(filepath.Join(lunDir, "cdrom")) != "1" {
 		return g.statusUnlocked(), nil
+	}
+
+	cfgDir := g.detectConfigDir(gadgetDir)
+	if cfgDir == "" {
+		return GadgetStatus{}, errors.New("未找到 USB Gadget 配置目录 configs/c.1")
 	}
 
 	// Ensure Linux isn't holding any direct mount on this block device before exposing to Tesla.
@@ -262,27 +277,18 @@ func (g *GadgetManager) Attach(ctx context.Context, device string) (GadgetStatus
 			strings.HasPrefix(mt.Device, exposeDev+"p") ||
 			(strings.HasPrefix(disk.Name, "sd") && strings.HasPrefix(mt.Device, exposeDev))
 		if sameDisk {
-			_, _ = g.runCmd(ctx, "", "umount", mt.MountPoint)
+			if out, err := g.runCmd(ctx, "", "umount", mt.MountPoint); err != nil {
+				_, err2 := g.runCmd(ctx, "", "umount", "-l", mt.MountPoint)
+				if err2 != nil {
+					return GadgetStatus{}, fmt.Errorf("卸载本地挂载点 %s 失败：%v %s", mt.MountPoint, err, out)
+				}
+			}
 		}
 	}
 	_, _ = g.runCmd(ctx, "", "umount", g.snapshotMount)
-	_, _ = g.runCmd(ctx, "", "sync")
 
-	funcDir := filepath.Join(gadgetDir, "functions", "mass_storage.0")
-	if err := os.MkdirAll(funcDir, 0o755); err != nil {
+	if err := os.MkdirAll(lunDir, 0o755); err != nil {
 		return GadgetStatus{}, fmt.Errorf("创建 mass_storage.0 失败（内核可能缺少 CONFIG_USB_CONFIGFS_MASS_STORAGE）：%w", err)
-	}
-	_ = os.WriteFile(filepath.Join(lunDir, "removable"), []byte("1\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(lunDir, "cdrom"), []byte("0\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(lunDir, "ro"), []byte("0\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(lunDir, "inquiry_string"), []byte("TeslaCam\n"), 0o644)
-	if err := os.WriteFile(filepath.Join(lunDir, "file"), []byte(exposeDev+"\n"), 0o644); err != nil {
-		return GadgetStatus{}, fmt.Errorf("绑定 LUN 设备 %s 失败：%w", exposeDev, err)
-	}
-
-	cfgDir := g.detectConfigDir(gadgetDir)
-	if cfgDir == "" {
-		return GadgetStatus{}, errors.New("未找到 USB Gadget 配置目录 configs/c.1")
 	}
 
 	udcPath := filepath.Join(gadgetDir, "UDC")
@@ -291,8 +297,27 @@ func (g *GadgetManager) Attach(ctx context.Context, device string) (GadgetStatus
 		udc = currentUDC
 	}
 
-	// Unbind UDC -> link mass_storage.0 -> rebind UDC so Tesla immediately enumerates the new drive.
+	// CRITICAL ORDER FOR LINUX f_mass_storage:
+	// 1. Unbind UDC and clear lun.0/file FIRST so kernel closes curlun->filp (otherwise writing
+	//    ro=0 / cdrom=0 fails silently with -EBUSY if factory firmware booted in virtual CD-ROM mode!).
 	_ = os.WriteFile(udcPath, []byte("\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(lunDir, "file"), []byte("\n"), 0o644)
+
+	// 2. Flush both partition and whole-disk kernel buffer caches so f_mass_storage never serves
+	//    stale pre-format cached sectors from the whole-disk block address_space!
+	g.tf.flushDiskCaches(ctx, exposeDev, expectedFirstPartition(exposeDev))
+
+	// 3. Configure writable removable USB disk attributes while lun.0/file is closed.
+	_ = os.WriteFile(filepath.Join(lunDir, "cdrom"), []byte("0\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(lunDir, "ro"), []byte("0\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(lunDir, "removable"), []byte("1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(lunDir, "nofua"), []byte("0\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(lunDir, "inquiry_string"), []byte("TeslaCam\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(lunDir, "file"), []byte(exposeDev+"\n"), 0o644); err != nil {
+		_ = os.WriteFile(udcPath, []byte(udc+"\n"), 0o644)
+		return GadgetStatus{}, fmt.Errorf("绑定 LUN 设备 %s 失败：%w", exposeDev, err)
+	}
+
 	linkPath := g.findMassStorageLink(gadgetDir)
 	if linkPath == "" {
 		linkPath = g.nextFunctionLinkPath(cfgDir)
@@ -314,6 +339,18 @@ func (g *GadgetManager) Attach(ctx context.Context, device string) (GadgetStatus
 		g.logFn(ctx, "info", "storage", fmt.Sprintf("已通过 USB Mass Storage Gadget 将 %s 暴露给车机（%s）", exposeDev, udc))
 	}
 	return g.statusUnlocked(), nil
+}
+
+// ClearSnapshotCache removes cached clip copies from storageRoot/TeslaCam after formatting the backing TF card.
+func (g *GadgetManager) ClearSnapshotCache() {
+	if g.storageRoot == "" {
+		return
+	}
+	for _, sub := range []string{"RecentClips", "SavedClips", "SentryClips"} {
+		dir := filepath.Join(g.storageRoot, "TeslaCam", sub)
+		_ = os.RemoveAll(dir)
+		_ = os.MkdirAll(dir, 0o755)
+	}
 }
 
 func (g *GadgetManager) rebindUDCLocked(ctx context.Context, prevState string) error {
